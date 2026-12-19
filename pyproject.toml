@@ -53,11 +53,14 @@ packages = ["src/cygnus_ssh_mcp"]
 
 [tool.hatch.build.targets.sdist]
 include = [
-    "src/cygnus_ssh_mcp/",
-    "docs/",
-    "README.md",
-    "LICENSE",
-    "pyproject.toml",
+    "/src/cygnus_ssh_mcp/",
+    "/docs/",
+    "/skills/cygnus-ssh/",
+    "/README.md",
+    "/SECURITY.md",
+    "/CHANGELOG.md",
+    "/LICENSE",
+    "/pyproject.toml",
 ]
 exclude = [
     "testing/",
