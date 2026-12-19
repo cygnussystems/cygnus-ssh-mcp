@@ -568,6 +568,7 @@ dependencies = [
     { name = "paramiko" },
     { name = "pydantic" },
     { name = "tomlkit" },
+    { name = "typing-extensions" },
 ]
 
 [package.optional-dependencies]
@@ -590,6 +591,7 @@ requires-dist = [
     { name = "pyyaml", marker = "extra == 'dev'", specifier = ">=6" },
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.6" },
     { name = "tomlkit", specifier = ">=0.12.0,<1" },
+    { name = "typing-extensions", specifier = ">=4.6" },
 ]
 provides-extras = ["dev"]
 

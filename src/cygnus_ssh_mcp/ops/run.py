@@ -8,8 +8,10 @@ import base64
 import threading
 from abc import ABC, abstractmethod
 from datetime import datetime
-from typing import Optional, Self
-from datetime import UTC
+from typing import Optional
+from typing_extensions import Self  # typing.Self is 3.11+
+from datetime import timezone
+UTC = timezone.utc  # datetime.UTC is 3.11+; this package supports 3.10
 from cygnus_ssh_mcp.models import (
     CommandHandle, CommandTimeout, CommandRuntimeTimeout,
     CommandFailed, SudoRequired, SshError, BusyError, CwdNotFound

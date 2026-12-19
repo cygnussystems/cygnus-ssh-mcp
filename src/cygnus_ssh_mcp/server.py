@@ -24,7 +24,8 @@ if str(_src_dir) not in sys.path:
 from fastmcp import FastMCP
 from pydantic import Field, BaseModel
 from typing import Annotated, Optional, Literal, Dict, Any, List, Union
-from datetime import datetime, UTC
+from datetime import datetime, timezone
+UTC = timezone.utc  # datetime.UTC is 3.11+; this package supports 3.10
 from cygnus_ssh_mcp.client import SshClient
 from cygnus_ssh_mcp import host_keys
 from cygnus_ssh_mcp.tool_annotations import annotations_for

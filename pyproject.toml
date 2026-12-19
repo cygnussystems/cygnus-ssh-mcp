@@ -28,6 +28,7 @@ dependencies = [
     "paramiko>=5.0.0,<6",
     "tomlkit>=0.12.0,<1",
     "pydantic>=2.11,<3",
+    "typing-extensions>=4.6",
 ]
 
 [project.optional-dependencies]

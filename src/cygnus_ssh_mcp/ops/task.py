@@ -4,7 +4,8 @@ import logging
 import shlex
 from abc import ABC, abstractmethod
 from typing import Optional
-from datetime import datetime, UTC
+from datetime import datetime, timezone
+UTC = timezone.utc  # datetime.UTC is 3.11+; this package supports 3.10
 from cygnus_ssh_mcp.models import (
     CommandHandle, SshError, TaskNotFound, SudoRequired
 )

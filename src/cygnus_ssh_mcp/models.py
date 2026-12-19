@@ -1,7 +1,8 @@
 from __future__ import annotations
 from collections import deque
 import threading
-from datetime import datetime, UTC
+from datetime import datetime, timezone
+UTC = timezone.utc  # datetime.UTC is 3.11+; this package supports 3.10
 from typing import Optional, Deque, Any, List, Literal # Added List and Literal
 
 

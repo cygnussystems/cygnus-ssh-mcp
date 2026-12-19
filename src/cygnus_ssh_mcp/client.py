@@ -5,7 +5,8 @@ import time
 import tempfile
 import os
 import shlex
-from datetime import datetime, UTC
+from datetime import datetime, timezone
+UTC = timezone.utc  # datetime.UTC is 3.11+; this package supports 3.10
 import logging
 import threading
 import select
