@@ -235,3 +235,14 @@ def test_env_overrides_default_policy(monkeypatch):
     assert host_keys.default_policy() == "strict"
     monkeypatch.setenv("MCP_SSH_HOST_KEY_POLICY", "bogus")
     assert host_keys.default_policy() == "accept-new"
+
+
+def test_ssh_client_reports_bad_setting_as_ssh_error(known_hosts):
+    """A mistyped host_key_policy/fingerprint in the hosts file fails the connect with a
+    clear SshError naming the host - before any network traffic."""
+    from cygnus_ssh_mcp.client import SshClient
+    from cygnus_ssh_mcp.models import SshError
+    with pytest.raises(SshError, match="Invalid host-key setting for u@example.invalid"):
+        SshClient(host="example.invalid", user="u", password="p", host_key_policy="yes")
+    with pytest.raises(SshError, match="Invalid host-key setting"):
+        SshClient(host="example.invalid", user="u", password="p", host_key_fingerprint="MD5:x")

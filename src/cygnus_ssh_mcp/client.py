@@ -103,9 +103,13 @@ class SshClient:
         
         # Setup Paramiko client
         self._client = paramiko.SSHClient()
-        self.host_key_fingerprint = host_keys.validate_fingerprint(host_key_fingerprint)
-        self.host_key_policy = host_keys.configure_client(
-            self._client, host_key_policy, self.host_key_fingerprint)
+        try:
+            self.host_key_fingerprint = host_keys.validate_fingerprint(host_key_fingerprint)
+            self.host_key_policy = host_keys.configure_client(
+                self._client, host_key_policy, self.host_key_fingerprint)
+        except ValueError as e:  # a mistyped value in the hosts file
+            raise SshError(f"Invalid host-key setting for {user}@{host}: {e}. "
+                           f"Fix it with ssh_host_update.") from e
 
         # Connect and detect OS
         self._connect()
