@@ -10,7 +10,7 @@
 [![PyPI version](https://img.shields.io/pypi/v/cygnus-ssh-mcp.svg)](https://pypi.org/project/cygnus-ssh-mcp/)
 [![Python](https://img.shields.io/pypi/pyversions/cygnus-ssh-mcp.svg)](https://pypi.org/project/cygnus-ssh-mcp/)
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](https://www.gnu.org/licenses/gpl-3.0)
-[![Tests](https://img.shields.io/badge/tests-145%2B%20passing-brightgreen.svg)]()
+[![Tests](https://github.com/cygnussystems/cygnus-ssh-mcp/actions/workflows/test.yml/badge.svg)](https://github.com/cygnussystems/cygnus-ssh-mcp/actions/workflows/test.yml)
 
 *Give Claude, OpenCode, or any MCP-compatible AI assistant full control of your
 Linux, macOS, and Windows servers with 46 specialized tools*

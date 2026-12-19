@@ -1,6 +1,7 @@
 
 
 import logging
+import os
 import tomlkit
 from pathlib import Path
 from typing import Dict, Any, Optional
@@ -17,11 +18,14 @@ class SshHostManager:
         if config_path:
             self.config_path = config_path
         else:
-            home_config = Path.home() / ".mcp_ssh_hosts.toml"
+            try:
+                home_config = Path.home() / ".mcp_ssh_hosts.toml"
+            except RuntimeError:  # no resolvable home directory (bare sandbox/container)
+                home_config = None
             project_config = Path.cwd() / "mcp_ssh_hosts.toml"
 
             # Prefer home config if exists, otherwise project config
-            self.config_path = home_config if home_config.exists() else project_config
+            self.config_path = home_config if home_config is not None and home_config.exists() else project_config
 
         self._ensure_config_file()
 
@@ -31,9 +35,23 @@ class SshHostManager:
         return self._load_hosts()
 
     def _ensure_config_file(self):
-        """Create config file if it doesn't exist with secure permissions."""
+        """Create config file if it doesn't exist with secure permissions.
+
+        Never fatal: if the file can't be created (read-only or missing home
+        directory, a sandbox, a container), log a warning and run with zero
+        hosts. The server must still start and list its tools; adding a host
+        later reports the real error."""
+        try:
+            self._create_config_file()
+        except OSError as e:
+            logger.warning(f"Couldn't create host configuration file {self.config_path}: {e}. "
+                           f"Starting with no configured hosts.")
+
+    def _create_config_file(self):
         if not self.config_path.exists():
-            with open(self.config_path, 'w') as f:
+            # Create with 0600 from the start, so the file is never briefly world-readable.
+            fd = os.open(self.config_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, 'w') as f:
                 # Create an empty TOML file with a helpful comment
                 f.write("# SSH Host Configurations (TOML format)\n")
                 f.write("# Add your hosts using the [user@hostname] syntax, for example:\n")

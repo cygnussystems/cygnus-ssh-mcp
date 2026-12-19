@@ -35,6 +35,7 @@ dev = [
     "pytest>=8.0.0",
     "pytest-asyncio>=1.0",  # needs asyncio_default_test_loop_scope (see [tool.pytest.ini_options])
     "python-dotenv>=1.0.0",
+    "ruff>=0.6",
 ]
 
 [project.scripts]
@@ -43,7 +44,7 @@ cygnus-ssh-mcp = "cygnus_ssh_mcp.server:main"
 [project.urls]
 Homepage = "https://github.com/cygnussystems/cygnus-ssh-mcp"
 Repository = "https://github.com/cygnussystems/cygnus-ssh-mcp"
-Documentation = "https://github.com/cygnussystems/cygnus-ssh-mcp/tree/main/docs"
+Documentation = "https://cygnussystems.github.io/cygnus-ssh-mcp/"
 Issues = "https://github.com/cygnussystems/cygnus-ssh-mcp/issues"
 
 [tool.hatch.build.targets.wheel]
@@ -72,3 +73,10 @@ asyncio_mode = "auto"
 # testing_mcp/conftest.py holds state across tests)
 asyncio_default_fixture_loop_scope = "session"
 asyncio_default_test_loop_scope = "session"
+
+[tool.ruff]
+target-version = "py310"
+
+[tool.ruff.lint]
+# Real bugs only (syntax errors, undefined names, invalid comparisons), not style.
+select = ["E9", "F63", "F7", "F82"]
