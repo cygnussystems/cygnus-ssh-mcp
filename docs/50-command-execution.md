@@ -98,8 +98,7 @@ only one that ever kills).
 ### Runtime Timeout (`runtime_timeout`) - hard, the only one that kills
 - Limits total execution time regardless of output activity
 - Hard stop - firing this **DOES** attempt to kill the remote command, on Linux,
-  macOS, and Windows (non-sudo commands; sudo'd commands are the one remaining gap -
-  see `docs_internal/CMD-EXECUTION-MODEL.md` for current coverage details). This
+  macOS, and Windows (non-sudo commands; sudo'd commands are the one remaining gap). This
   still applies even to a command that's already been handed off to background
   monitoring after an `io_timeout`/`wait_timeout` - it's enforced there too, with an
   internal safety ceiling applied automatically if you never set one, so a
