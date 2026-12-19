@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "cygnus-ssh-mcp"
-version = "1.6.1"
+version = "1.7.0"
 description = "MCP server for SSH remote server management"
 readme = "README.md"
 license = "GPL-3.0-or-later"
@@ -36,6 +36,7 @@ dev = [
     "pytest-asyncio>=1.0",  # needs asyncio_default_test_loop_scope (see [tool.pytest.ini_options])
     "python-dotenv>=1.0.0",
     "ruff>=0.6",
+    "pyyaml>=6",  # scripts/build_skill.py (skill packaging checks)
 ]
 
 [project.scripts]

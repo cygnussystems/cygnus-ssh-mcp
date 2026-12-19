@@ -12,10 +12,10 @@
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](https://www.gnu.org/licenses/gpl-3.0)
 [![Tests](https://github.com/cygnussystems/cygnus-ssh-mcp/actions/workflows/test.yml/badge.svg)](https://github.com/cygnussystems/cygnus-ssh-mcp/actions/workflows/test.yml)
 
-*Give Claude, OpenCode, or any MCP-compatible AI assistant full control of your
-Linux, macOS, and Windows servers with 46 specialized tools*
+*Lets Claude, OpenCode, or any MCP-compatible AI assistant administer your Linux,
+macOS, and Windows servers over SSH, with 46 specialized tools*
 
-[Prerequisites](#prerequisites-ssh-on-your-target-servers) · [Installation](#installation) · [Quick Start](#quick-start) · [Features](#features) · [Documentation](https://cygnussystems.github.io/cygnus-ssh-mcp/)
+[Prerequisites](#prerequisites-ssh-on-your-target-servers) · [Installation](#installation) · [Quick Start](#quick-start) · [Security model](#security-model) · [Features](#features) · [Agent skill](#agent-skill) · [Documentation](https://cygnussystems.github.io/cygnus-ssh-mcp/)
 
 </div>
 
@@ -443,6 +443,39 @@ Full details, capability list, and current gaps:
 
 ---
 
+## Security model
+
+This server gives an AI agent a shell - and, where sudo works, root - on every host
+you configure. Read [SECURITY.md](SECURITY.md) for the full threat model; in short:
+
+- **Least privilege on the hosts.** Connect as a dedicated non-root user with scoped
+  sudo (or none), using a dedicated SSH key rather than your personal one. Configure
+  only the hosts the agent needs.
+- **Tool output is untrusted.** Files, logs and command output can carry prompt
+  injection. Keep your MCP client's approval prompts on for commands and anything
+  destructive; every tool carries MCP annotations (`readOnlyHint`,
+  `destructiveHint`) so clients can tell reading from changing.
+- **Host keys are verified** (1.7.0+): trust on first connect, then a changed key is
+  refused. `strict` mode and per-host key pinning are available - see
+  [Host Key Verification](docs/30-host-configuration.md#host-key-verification).
+- **Secrets are plaintext in the hosts file** (`0600`). The host tools never return a
+  stored secret, but passwords passed to `ssh_conn_add_host`/`ssh_host_update` go
+  through the model - prefer keys, and prefer editing the file yourself. Without a
+  `sudo_password`, the login password is reused for sudo.
+- **Local file access.** The transfer tools read and write local paths with your
+  permissions; archive extraction refuses entries that escape the destination.
+
+### Environment variables
+
+| Variable | Effect |
+|----------|--------|
+| `MCP_SSH_MAX_WAIT` | Max seconds one `ssh_cmd_run` call blocks before handing off (default 50; `0` = no cap). Same as `--max-wait`. |
+| `MCP_SSH_MAX_OUTPUT` / `MCP_SSH_INLINE_OUTPUT` / `MCP_SSH_OUTPUT_MEMORY` | Output memory limits. Same as `--max-output` / `--inline-output` / `--output-memory`. |
+| `MCP_SSH_HOST_KEY_POLICY` | Default host-key policy: `accept-new` (default), `strict`, or `off` (unsafe). |
+| `MCP_SSH_KNOWN_HOSTS` | The server's own known-hosts file (default `~/.mcp_ssh_known_hosts`). |
+
+---
+
 ## Features
 
 ### Host Configuration
@@ -658,6 +691,25 @@ Note: `use_sudo` is ignored on Windows (no sudo equivalent). For elevated operat
 |------|-------------|
 | `ssh_archive_create` | Create tar.gz archive |
 | `ssh_archive_extract` | Extract archive |
+
+---
+
+## Agent skill
+
+The MCP server gives an agent the tools; the **cygnus-ssh** Agent Skill teaches it to
+use them well: picking `ssh_cmd_run` vs `ssh_task_launch`, polling a timed-out command
+instead of running it twice, editing config files safely, handling a changed host key,
+and the Windows / macOS / BusyBox / no-SFTP differences.
+
+Download `cygnus-ssh-skill-<version>.zip` from the
+[latest release](https://github.com/cygnussystems/cygnus-ssh-mcp/releases/latest)
+(or use [`skills/cygnus-ssh/`](skills/cygnus-ssh/) from the source tree), then:
+
+- **Claude Code:** unzip and copy the `cygnus-ssh` folder to `~/.claude/skills/` (all
+  projects) or `<project>/.claude/skills/` (one project).
+- **Claude Desktop / claude.ai:** upload the zip as it is under Settings ->
+  Capabilities -> Skills.
+- **Other agents:** put the `cygnus-ssh` folder wherever your agent loads skills from.
 
 ---
 

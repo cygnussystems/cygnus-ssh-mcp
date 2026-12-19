@@ -99,8 +99,9 @@ Run directly without installing:
 |----------|-------------|
 | `MCP_SSH_MAX_WAIT` | Same as `--max-wait` (the command-line flag wins if both are set) |
 | `MCP_SSH_MAX_OUTPUT` / `MCP_SSH_INLINE_OUTPUT` / `MCP_SSH_OUTPUT_MEMORY` | Same as `--max-output` / `--inline-output` / `--output-memory` |
+| `MCP_SSH_HOST_KEY_POLICY` | Default host-key policy for hosts that don't set one: `accept-new` (default), `strict` or `off` - see [Host Key Verification](30-host-configuration.md#host-key-verification) |
+| `MCP_SSH_KNOWN_HOSTS` | Path of the server's own known-hosts file (default `~/.mcp_ssh_known_hosts`) |
 | `PYTHONUNBUFFERED` | Set to "1" for immediate output |
-| `LOG_LEVEL` | Logging verbosity (DEBUG, INFO, WARNING, ERROR) |
 
 ---
 

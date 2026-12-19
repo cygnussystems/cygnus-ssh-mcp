@@ -38,6 +38,8 @@ port = 22                          # SSH port (default: 22)
 sudo_password = "sudo_pass"        # Password for sudo operations
 alias = "shortname"                # Friendly name for quick access
 description = "Server description" # Human-readable description
+host_key_policy = "accept-new"     # Host-key checking: accept-new | strict | off (optional)
+host_key_fingerprint = "SHA256:..." # Pin the host's key (optional)
 ```
 
 **Note:** At least one of `password` or `keyfile` must be provided.
@@ -93,6 +95,8 @@ port = 22
 | `sudo_password` | No | Same as `password` | Password for sudo operations |
 | `alias` | No | - | Short name for quick connection |
 | `description` | No | - | Human-readable server description |
+| `host_key_policy` | No | `accept-new` | How the host's SSH key is verified - see [Host Key Verification](#host-key-verification) |
+| `host_key_fingerprint` | No | - | Pinned host key, `SHA256:...` as printed by `ssh-keygen -lf` |
 
 *At least one of `password` or `keyfile` must be provided.
 
@@ -295,6 +299,46 @@ keyfile = "~/.ssh/deploy_key"
 port = 22
 # No sudo_password needed if server has NOPASSWD configured
 ```
+
+## Host Key Verification
+
+Since 1.7.0 every connection checks the host's SSH key (earlier versions accepted any
+key, which let a man-in-the-middle impersonate a host). Each host has a
+`host_key_policy`:
+
+| Policy | Unknown host | Known host, same key | Known host, different key |
+|--------|--------------|----------------------|---------------------------|
+| `accept-new` (default) | Accepted, key recorded | Accepted | **Refused** |
+| `strict` | **Refused** | Accepted | **Refused** |
+| `off` (unsafe) | Accepted | Accepted | Accepted |
+
+- Known keys come from `~/.ssh/known_hosts` (read only - the server never writes to
+  it) and the server's own `~/.mcp_ssh_known_hosts`, which is where `accept-new`
+  records new keys (mode `0600`). Hosts on a port other than 22 are stored as
+  `[host]:port`, the same as OpenSSH.
+- `host_key_fingerprint = "SHA256:..."` pins a host's key: the connection is refused
+  if the host presents anything else, whatever the policy. A pinned host doesn't need
+  to be in any known-hosts file, even with `strict`. Get the fingerprint on the host
+  itself: `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`.
+- A refusal says which key the host presented and which was expected. If the change
+  is expected (host reinstalled, keys regenerated), delete the host's line from
+  `~/.mcp_ssh_known_hosts` (or `~/.ssh/known_hosts`), or pin the new key with
+  `ssh_host_update`. If it isn't expected, don't connect until you know why.
+
+```toml
+["admin@critical.example.com"]
+keyfile = "~/.ssh/id_ed25519"
+port = 22
+host_key_policy = "strict"
+host_key_fingerprint = "SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU"
+```
+
+Two environment variables change the defaults for the whole server:
+
+| Variable | Effect |
+|----------|--------|
+| `MCP_SSH_HOST_KEY_POLICY` | Default policy for hosts that don't set one (`accept-new`, `strict` or `off`) |
+| `MCP_SSH_KNOWN_HOSTS` | Path of the server's own known-hosts file (default `~/.mcp_ssh_known_hosts`) |
 
 ## Security Best Practices
 

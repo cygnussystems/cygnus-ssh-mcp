@@ -1,0 +1,61 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.cygnussystems/cygnus-ssh-mcp",
+  "title": "cygnus-ssh-mcp",
+  "description": "SSH-based MCP control of remote Linux, macOS, and Windows servers -- 46 purpose-built tools.",
+  "repository": {
+    "url": "https://github.com/cygnussystems/cygnus-ssh-mcp",
+    "source": "github"
+  },
+  "websiteUrl": "https://cygnussystems.github.io/cygnus-ssh-mcp/",
+  "version": "1.7.0",
+  "packages": [
+    {
+      "registryType": "pypi",
+      "identifier": "cygnus-ssh-mcp",
+      "version": "1.7.0",
+      "transport": {
+        "type": "stdio"
+      },
+      "environmentVariables": [
+        {
+          "name": "MCP_SSH_MAX_WAIT",
+          "description": "Max seconds one ssh_cmd_run call blocks before handing off (default 50; 0 = no cap)",
+          "isRequired": false,
+          "format": "number"
+        },
+        {
+          "name": "MCP_SSH_HOST_KEY_POLICY",
+          "description": "Default SSH host-key policy: accept-new (default), strict, or off (unsafe)",
+          "isRequired": false,
+          "format": "string",
+          "choices": ["accept-new", "strict", "off"]
+        },
+        {
+          "name": "MCP_SSH_KNOWN_HOSTS",
+          "description": "Path of the server's own known-hosts file (default ~/.mcp_ssh_known_hosts)",
+          "isRequired": false,
+          "format": "filepath"
+        },
+        {
+          "name": "MCP_SSH_MAX_OUTPUT",
+          "description": "Output kept in memory per command and stream, in bytes (default 2097152)",
+          "isRequired": false,
+          "format": "number"
+        },
+        {
+          "name": "MCP_SSH_INLINE_OUTPUT",
+          "description": "Most recent output returned inline per stream by ssh_cmd_run, in bytes (default 32768)",
+          "isRequired": false,
+          "format": "number"
+        },
+        {
+          "name": "MCP_SSH_OUTPUT_MEMORY",
+          "description": "Total output memory across the command history, in bytes (default 52428800)",
+          "isRequired": false,
+          "format": "number"
+        }
+      ]
+    }
+  ]
+}

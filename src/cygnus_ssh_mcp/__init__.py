@@ -8,5 +8,5 @@ background task management, and archive handling.
 
 from cygnus_ssh_mcp.server import main, mcp
 
-__version__ = "1.6.1"
+__version__ = "1.7.0"
 __all__ = ["main", "mcp"]

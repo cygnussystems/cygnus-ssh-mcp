@@ -1,7 +1,9 @@
 # cygnus-ssh-mcp
 
-**The most powerful SSH MCP server for AI assistants** — give Claude full control of
-your Linux, macOS, and Windows servers with 46 specialized tools.
+**An SSH MCP server for AI assistants** — lets Claude and other MCP clients administer
+your Linux, macOS, and Windows servers with 46 specialized tools. Before you connect it
+to anything important, read the
+[security model](https://github.com/cygnussystems/cygnus-ssh-mcp/blob/master/SECURITY.md).
 
 This site covers detailed usage docs. For installation quick-start, feature
 highlights, and the full tool list, see the
