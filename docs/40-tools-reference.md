@@ -18,6 +18,26 @@ All tools follow a consistent naming pattern: `ssh_{category}_{action}`
 
 ---
 
+## Tool Annotations
+
+Every tool publishes MCP annotations (since 1.7.0) so clients can tell reading from
+changing - for example, to skip confirmation for read-only tools and ask before
+destructive ones. The full table is in `src/cygnus_ssh_mcp/tool_annotations.py`.
+
+| Class | `readOnlyHint` | `destructiveHint` | Tools |
+|-------|----------------|-------------------|-------|
+| Read-only | `true` | - | `list_tools`, `ssh_cmd_check_status`, `ssh_cmd_history`, `ssh_cmd_output`, `ssh_conn_host_info`, `ssh_conn_is_connected`, `ssh_conn_status`, `ssh_conn_verify_sudo`, `ssh_dir_calc_size`, `ssh_dir_list_advanced`, `ssh_dir_list_files_basic`, `ssh_dir_search_files_content`, `ssh_dir_search_glob`, `ssh_file_find_lines_with_pattern`, `ssh_file_get_context_around_line`, `ssh_file_read`, `ssh_file_stat`, `ssh_host_list`, `ssh_task_status` |
+| Additive | `false` | `false` | `ssh_archive_create`, `ssh_cmd_clear_history`, `ssh_conn_add_host`, `ssh_conn_connect`, `ssh_dir_mkdir`, `ssh_host_disconnect`, `ssh_host_use_config` |
+| Destructive | `false` | `true` | `ssh_archive_extract`, `ssh_cmd_kill`, `ssh_cmd_run`, `ssh_dir_batch_delete_files`, `ssh_dir_copy`, `ssh_dir_delete`, `ssh_dir_remove`, `ssh_dir_transfer`, `ssh_file_copy`, `ssh_file_delete_line_by_content`, `ssh_file_insert_lines_after_match`, `ssh_file_move`, `ssh_file_replace_line`, `ssh_file_replace_line_multi`, `ssh_file_transfer`, `ssh_file_write`, `ssh_host_remove`, `ssh_host_update`, `ssh_task_kill`, `ssh_task_launch` |
+
+`openWorldHint` is `false` only for the tools that touch nothing but this server's own
+host configuration or session state (`ssh_host_list`, `ssh_host_update`,
+`ssh_host_remove`, `ssh_host_use_config`, `ssh_conn_add_host`, `ssh_cmd_clear_history`,
+`list_tools`). `ssh_cmd_run` and `ssh_task_launch` are marked destructive because they
+run whatever command they're given, even though most commands only read.
+
+---
+
 ## Connection Management (`ssh_conn_*`)
 
 ### ssh_conn_is_connected
