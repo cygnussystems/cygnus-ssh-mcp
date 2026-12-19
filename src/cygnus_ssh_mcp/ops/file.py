@@ -135,9 +135,57 @@ def create_local_archive(source_dir: str, archive_format: str) -> str:
         raise SshError(f"Failed to create archive: {e}") from e
 
 
+class UnsafeArchive(SshError):
+    """An archive member would land outside the extraction directory."""
+
+
+def _safe_member_target(dest_real: str, name: str) -> str:
+    """The local path an archive member extracts to, or UnsafeArchive if that's
+    outside dest_real (already a realpath). Archives come from remote hosts, so a
+    member name can't be trusted: '../x', '/etc/x', 'C:\\x' and the like are refused."""
+    norm = name.replace('\\', '/')
+    if norm.startswith('/') or re.match(r'^[A-Za-z]:', norm):
+        raise UnsafeArchive(f"Refusing to extract archive: member {name!r} has an absolute path, "
+                            f"which would land outside the destination")
+    parts = [p for p in norm.split('/') if p not in ('', '.')]
+    if '..' in parts:
+        raise UnsafeArchive(f"Refusing to extract archive: member {name!r} uses '..' and would "
+                            f"land outside the destination")
+    target = os.path.realpath(os.path.join(dest_real, *parts)) if parts else dest_real
+    if target != dest_real and os.path.commonpath([dest_real, target]) != dest_real:
+        raise UnsafeArchive(f"Refusing to extract archive: member {name!r} resolves outside the "
+                            f"destination (through a symlink?)")
+    return target
+
+
+def _check_tar_members(tar: tarfile.TarFile, dest_real: str) -> None:
+    """Refuse the whole archive up front if any member, or any link's target, would
+    land outside dest_real - nothing is written unless every member is safe."""
+    for m in tar.getmembers():
+        _safe_member_target(dest_real, m.name)
+        if m.issym():
+            link = m.linkname.replace('\\', '/')
+            if link.startswith('/') or re.match(r'^[A-Za-z]:', link):
+                raise UnsafeArchive(f"Refusing to extract archive: symlink {m.name!r} points to an "
+                                    f"absolute path ({m.linkname!r}), outside the destination")
+            # A relative symlink resolves from its own directory; '..' left after
+            # normalising means it points above the archive root.
+            parent = posixpath.dirname(m.name.replace('\\', '/'))
+            _safe_member_target(dest_real, posixpath.normpath(posixpath.join(parent, link)))
+        elif m.islnk():
+            _safe_member_target(dest_real, m.linkname)
+        elif not (m.isreg() or m.isdir()):
+            raise UnsafeArchive(f"Refusing to extract archive: member {m.name!r} is a device or "
+                                f"special file")
+
+
 def extract_local_archive(archive_path: str, dest_dir: str, archive_format: str) -> Dict[str, Any]:
     """
     Extract an archive to a local directory.
+
+    The archive comes from a remote host, so it's treated as untrusted: if any member
+    (or any link's target) would land outside dest_dir, the whole archive is refused
+    before anything is written (path traversal / "zip slip").
 
     Args:
         archive_path: Path to archive file
@@ -148,7 +196,7 @@ def extract_local_archive(archive_path: str, dest_dir: str, archive_format: str)
         Dictionary with extraction info (files_extracted, dest_dir)
 
     Raises:
-        SshError: If archive doesn't exist or extraction fails
+        SshError: If archive doesn't exist, is unsafe, or extraction fails
     """
     logger = logging.getLogger(__name__)
 
@@ -157,6 +205,7 @@ def extract_local_archive(archive_path: str, dest_dir: str, archive_format: str)
 
     # Create destination if it doesn't exist
     os.makedirs(dest_dir, exist_ok=True)
+    dest_real = os.path.realpath(dest_dir)
 
     try:
         logger.info(f"Extracting {archive_format} archive to {dest_dir}")
@@ -164,34 +213,30 @@ def extract_local_archive(archive_path: str, dest_dir: str, archive_format: str)
 
         if archive_format == 'tar.gz':
             with tarfile.open(archive_path, 'r:gz') as tar:
-                tar.extractall(path=dest_dir)
+                _check_tar_members(tar, dest_real)
+                if hasattr(tarfile, 'data_filter'):
+                    # Python 3.10.12+/3.11.4+/3.12+: the stdlib's own safety filter on top.
+                    tar.extractall(path=dest_dir, filter='data')
+                else:
+                    tar.extractall(path=dest_dir)
                 files_extracted = len(tar.getnames())
         elif archive_format == 'zip':
             with zipfile.ZipFile(archive_path, 'r') as zf:
-                # Handle Windows-style paths in zip archives (backslashes)
-                # When a zip is created on Windows, paths may use backslashes
-                # which won't extract correctly on Linux/macOS
-                for member in zf.infolist():
-                    # Convert backslashes to forward slashes for cross-platform compatibility
-                    member_path = member.filename.replace('\\', '/')
-
-                    # Skip directory entries (end with /)
-                    if member_path.endswith('/'):
-                        target_dir = os.path.join(dest_dir, member_path)
-                        os.makedirs(target_dir, exist_ok=True)
+                members = zf.infolist()
+                # Check every member before writing any. Windows-made zips may use
+                # backslashes as separators; _safe_member_target treats them as '/'.
+                targets = [(m, _safe_member_target(dest_real, m.filename)) for m in members]
+                for member, target_path in targets:
+                    if member.filename.replace('\\', '/').endswith('/'):
+                        os.makedirs(target_path, exist_ok=True)
                         continue
-
-                    # Create parent directories if needed
-                    target_path = os.path.join(dest_dir, member_path)
                     parent_dir = os.path.dirname(target_path)
                     if parent_dir:
                         os.makedirs(parent_dir, exist_ok=True)
-
-                    # Extract the file
                     with zf.open(member) as source, open(target_path, 'wb') as target:
                         target.write(source.read())
 
-                files_extracted = len(zf.namelist())
+                files_extracted = len(members)
         else:
             raise SshError(f"Unsupported archive format: {archive_format}")
 
@@ -202,6 +247,13 @@ def extract_local_archive(archive_path: str, dest_dir: str, archive_format: str)
             'dest_dir': dest_dir
         }
 
+    except UnsafeArchive:
+        raise
+    except tarfile.TarError as e:
+        if type(e).__name__.endswith(('OutsideDestinationError', 'AbsolutePathError',
+                                      'AbsoluteLinkError', 'SpecialFileError')):
+            raise UnsafeArchive(f"Refusing to extract archive: {e} (outside the destination)") from e
+        raise SshError(f"Failed to extract archive: {e}") from e
     except Exception as e:
         raise SshError(f"Failed to extract archive: {e}") from e
 
