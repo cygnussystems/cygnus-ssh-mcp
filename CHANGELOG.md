@@ -40,6 +40,14 @@ and nothing the server depends on should carry a known vulnerability.
 - Releases publish to the official MCP Registry automatically (`server.json`), so
   registry mirrors stop showing an old version.
 
+### Fixed
+
+- **Python 3.10.** The package declares `requires-python >=3.10`, but since
+  1.1.0 it has failed at import there (`datetime.UTC` and `typing.Self` are 3.11+). It
+  now imports and passes its unit tests on 3.10, which CI checks.
+- The `Documentation` link on PyPI pointed at a branch that doesn't exist; it now goes
+  to the docs site. The docs listed a `LOG_LEVEL` variable the server never read.
+
 ### Deprecated
 
 - When a host has no `sudo_password`, its login password is still used for sudo. 2.0
