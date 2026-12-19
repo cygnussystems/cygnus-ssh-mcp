@@ -755,13 +755,13 @@ async def ssh_conn_connect(
 async def ssh_conn_add_host(
     user: Annotated[str, Field(description="Username for authentication")],
     host: Annotated[str, Field(description="Hostname or IP address")],
-    password: Annotated[Optional[str], Field(description="Password for authentication", secret=True)] = None,
+    password: Annotated[Optional[str], Field(description="Password for authentication", json_schema_extra={"secret": True})] = None,
     port: Annotated[int, Field(description="SSH port", ge=1, le=65535)] = 22,
-    sudo_password: Annotated[Optional[str], Field(description="Password for sudo operations (defaults to regular password if not provided)", secret=True)] = None,
+    sudo_password: Annotated[Optional[str], Field(description="Password for sudo operations (defaults to regular password if not provided)", json_schema_extra={"secret": True})] = None,
     alias: Annotated[Optional[str], Field(description="Short name for easy connection (e.g., 'prod', 'staging')")] = None,
     description: Annotated[Optional[str], Field(description="Description of what this host is for")] = None,
     keyfile: Annotated[Optional[str], Field(description="Path to SSH private key file (e.g., ~/.ssh/id_rsa)")] = None,
-    key_passphrase: Annotated[Optional[str], Field(description="Passphrase for encrypted SSH key", secret=True)] = None
+    key_passphrase: Annotated[Optional[str], Field(description="Passphrase for encrypted SSH key", json_schema_extra={"secret": True})] = None
 ) -> dict:
     """
     Add a new host configuration to the host configuration TOML file. Despite the name,
@@ -886,13 +886,13 @@ async def ssh_conn_add_host(
 @mcp.tool()
 async def ssh_host_update(
     host_name: Annotated[str, Field(description="The 'user@hostname' key or alias of the host to update")],
-    password: Annotated[Optional[str], Field(description="New password. Omit to leave unchanged; pass an empty string to clear it (e.g. when switching to key-only auth)", secret=True)] = None,
+    password: Annotated[Optional[str], Field(description="New password. Omit to leave unchanged; pass an empty string to clear it (e.g. when switching to key-only auth)", json_schema_extra={"secret": True})] = None,
     port: Annotated[Optional[int], Field(description="New SSH port. Omit to leave unchanged", ge=1, le=65535)] = None,
-    sudo_password: Annotated[Optional[str], Field(description="New sudo password. Omit to leave unchanged; pass an empty string to clear it", secret=True)] = None,
+    sudo_password: Annotated[Optional[str], Field(description="New sudo password. Omit to leave unchanged; pass an empty string to clear it", json_schema_extra={"secret": True})] = None,
     alias: Annotated[Optional[str], Field(description="New alias. Omit to leave unchanged; pass an empty string to clear it")] = None,
     description: Annotated[Optional[str], Field(description="New description. Omit to leave unchanged; pass an empty string to clear it")] = None,
     keyfile: Annotated[Optional[str], Field(description="New SSH private key path. Omit to leave unchanged; pass an empty string to clear it (e.g. when switching to password-only auth)")] = None,
-    key_passphrase: Annotated[Optional[str], Field(description="New passphrase for the SSH key. Omit to leave unchanged; pass an empty string to clear it", secret=True)] = None
+    key_passphrase: Annotated[Optional[str], Field(description="New passphrase for the SSH key. Omit to leave unchanged; pass an empty string to clear it", json_schema_extra={"secret": True})] = None
 ) -> dict:
     """
     Update one or more fields of an existing host configuration - this is the safe way
