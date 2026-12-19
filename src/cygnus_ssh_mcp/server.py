@@ -26,6 +26,7 @@ from pydantic import Field, BaseModel
 from typing import Annotated, Optional, Literal, Dict, Any, List, Union
 from datetime import datetime, UTC
 from cygnus_ssh_mcp.client import SshClient
+from cygnus_ssh_mcp import host_keys
 from cygnus_ssh_mcp.models import SshError, CommandTimeout, CommandRuntimeTimeout, CommandFailed, SudoRequired, BusyError, CwdNotFound, OutputLimits, OperationProgress, set_current_progress, report_progress
 from cygnus_ssh_mcp.ps_encode import powershell_encoded_command
 from cygnus_ssh_mcp.ops.capability_gate import describe_capabilities
@@ -684,7 +685,9 @@ async def ssh_conn_connect(
             keyfile=keyfile,
             key_passphrase=host_config.get('key_passphrase'),
             port=host_config['port'],
-            sudo_password=host_config.get('sudo_password') or host_config.get('password')
+            sudo_password=host_config.get('sudo_password') or host_config.get('password'),
+            host_key_policy=host_config.get('host_key_policy'),
+            host_key_fingerprint=host_config.get('host_key_fingerprint'),
         )
         mcp.ssh_client.alias = host_config.get('alias')
 
@@ -761,7 +764,9 @@ async def ssh_conn_add_host(
     alias: Annotated[Optional[str], Field(description="Short name for easy connection (e.g., 'prod', 'staging')")] = None,
     description: Annotated[Optional[str], Field(description="Description of what this host is for")] = None,
     keyfile: Annotated[Optional[str], Field(description="Path to SSH private key file (e.g., ~/.ssh/id_rsa)")] = None,
-    key_passphrase: Annotated[Optional[str], Field(description="Passphrase for encrypted SSH key", json_schema_extra={"secret": True})] = None
+    key_passphrase: Annotated[Optional[str], Field(description="Passphrase for encrypted SSH key", json_schema_extra={"secret": True})] = None,
+    host_key_policy: Annotated[Optional[str], Field(description="Host-key checking: 'accept-new' (default: trust on first connect, refuse if the key later changes), 'strict' (only hosts already in a known-hosts file or pinned), or 'off' (accept any key - unsafe)")] = None,
+    host_key_fingerprint: Annotated[Optional[str], Field(description="Optional pinned host key fingerprint, 'SHA256:...' as printed by `ssh-keygen -lf`; the connection is refused if the host presents a different key")] = None
 ) -> dict:
     """
     Add a new host configuration to the host configuration TOML file. Despite the name,
@@ -799,6 +804,9 @@ async def ssh_conn_add_host(
     Optional fields:
     - alias: A short name for connecting (e.g., 'prod' instead of 'deploy@production.example.com')
     - description: A text description of what the host is for
+    - host_key_policy / host_key_fingerprint: how the host's SSH key is verified (see
+      the parameter descriptions). Leave both unset unless the user asks; never set
+      'off' on your own to get past a host-key refusal.
 
     Returns:
         On success: `{'status': 'success', 'message', 'key', 'host', 'user', 'port',
@@ -810,6 +818,12 @@ async def ssh_conn_add_host(
         so you can decide whether to use it as-is via `ssh_conn_connect` instead.
     """
     try:
+        try:
+            host_key_policy = host_keys.validate_policy(host_key_policy)
+            host_key_fingerprint = host_keys.validate_fingerprint(host_key_fingerprint)
+        except ValueError as e:
+            return {'status': 'error', 'error': str(e)}
+
         # Validate that at least one authentication method is provided
         if not password and not keyfile:
             return {
@@ -859,7 +873,9 @@ async def ssh_conn_add_host(
             alias=alias,
             description=description,
             keyfile=keyfile,
-            key_passphrase=key_passphrase
+            key_passphrase=key_passphrase,
+            host_key_policy=host_key_policy,
+            host_key_fingerprint=host_key_fingerprint,
         )
 
         result = {
@@ -877,6 +893,10 @@ async def ssh_conn_add_host(
             result['description'] = description
         if keyfile:
             result['keyfile'] = keyfile
+        if host_key_policy:
+            result['host_key_policy'] = host_key_policy
+        if host_key_fingerprint:
+            result['host_key_fingerprint'] = host_key_fingerprint
         return result
     except Exception as e:
         logger.error(f"Failed to add host configuration for {user}@{host}: {e}")
@@ -892,7 +912,9 @@ async def ssh_host_update(
     alias: Annotated[Optional[str], Field(description="New alias. Omit to leave unchanged; pass an empty string to clear it")] = None,
     description: Annotated[Optional[str], Field(description="New description. Omit to leave unchanged; pass an empty string to clear it")] = None,
     keyfile: Annotated[Optional[str], Field(description="New SSH private key path. Omit to leave unchanged; pass an empty string to clear it (e.g. when switching to password-only auth)")] = None,
-    key_passphrase: Annotated[Optional[str], Field(description="New passphrase for the SSH key. Omit to leave unchanged; pass an empty string to clear it", json_schema_extra={"secret": True})] = None
+    key_passphrase: Annotated[Optional[str], Field(description="New passphrase for the SSH key. Omit to leave unchanged; pass an empty string to clear it", json_schema_extra={"secret": True})] = None,
+    host_key_policy: Annotated[Optional[str], Field(description="New host-key policy: 'accept-new', 'strict' or 'off' (unsafe). Omit to leave unchanged; pass an empty string to go back to the default")] = None,
+    host_key_fingerprint: Annotated[Optional[str], Field(description="New pinned host key fingerprint ('SHA256:...'). Omit to leave unchanged; pass an empty string to remove the pin")] = None
 ) -> dict:
     """
     Update one or more fields of an existing host configuration - this is the safe way
@@ -929,6 +951,14 @@ async def ssh_host_update(
     """
     resolved_key, existing = host_manager.resolve_host(host_name)
 
+    try:
+        if host_key_policy:
+            host_key_policy = host_keys.validate_policy(host_key_policy)
+        if host_key_fingerprint:
+            host_key_fingerprint = host_keys.validate_fingerprint(host_key_fingerprint)
+    except ValueError as e:
+        return {'status': 'error', 'error': str(e)}
+
     updates = {
         'password': password,
         'port': port,
@@ -936,7 +966,9 @@ async def ssh_host_update(
         'alias': alias,
         'description': description,
         'keyfile': keyfile,
-        'key_passphrase': key_passphrase
+        'key_passphrase': key_passphrase,
+        'host_key_policy': host_key_policy,
+        'host_key_fingerprint': host_key_fingerprint,
     }
 
     merged = dict(existing)
@@ -950,7 +982,7 @@ async def ssh_host_update(
     if not updated_fields:
         return {
             'status': 'error',
-            'error': 'No fields provided to update - pass at least one of password/port/sudo_password/alias/description/keyfile/key_passphrase'
+            'error': 'No fields provided to update - pass at least one of password/port/sudo_password/alias/description/keyfile/key_passphrase/host_key_policy/host_key_fingerprint'
         }
 
     if not merged.get('password') and not merged.get('keyfile'):
@@ -983,7 +1015,9 @@ async def ssh_host_update(
             alias=merged.get('alias'),
             description=merged.get('description'),
             keyfile=merged.get('keyfile'),
-            key_passphrase=merged.get('key_passphrase')
+            key_passphrase=merged.get('key_passphrase'),
+            host_key_policy=merged.get('host_key_policy'),
+            host_key_fingerprint=merged.get('host_key_fingerprint'),
         )
     except Exception as e:
         logger.error(f"Failed to update host configuration for {resolved_key}: {e}")
@@ -1161,6 +1195,7 @@ async def ssh_host_list() -> dict:
           - key: The 'user@host' key
           - alias: Optional short name for the host
           - description: Optional description of the host
+          - host_key_policy / host_key_fingerprint: only if set for the host (not secrets)
         - config_path: The host configuration file this list came from
     """
     hosts_info = []
@@ -1170,6 +1205,10 @@ async def ssh_host_list() -> dict:
             host_entry['alias'] = details['alias']
         if details.get('description'):
             host_entry['description'] = details['description']
+        if details.get('host_key_policy'):
+            host_entry['host_key_policy'] = details['host_key_policy']
+        if details.get('host_key_fingerprint'):
+            host_entry['host_key_fingerprint'] = details['host_key_fingerprint']
         hosts_info.append(host_entry)
     return {
         "hosts": hosts_info,

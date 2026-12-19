@@ -488,3 +488,45 @@ alias = "myserver"
         temp_path.unlink()
 
     print_test_footer()
+
+
+@pytest.mark.asyncio
+async def test_host_key_fields_round_trip(mcp_test_environment):
+    """host_key_policy / host_key_fingerprint survive add, update (incl. unrelated
+    updates, which rewrite the whole table) and show up in ssh_host_list."""
+    from cygnus_ssh_mcp import server as _server
+    stamp = int(time.time() * 1000)
+    key = f"hk{stamp}@hkhost{stamp}"
+    pin = "SHA256:" + "A" * 43
+    async with Client(mcp) as client:
+        try:
+            r = json.loads(extract_result_text(await client.call_tool("ssh_conn_add_host", {
+                "user": f"hk{stamp}", "host": f"hkhost{stamp}", "password": "x",
+                "host_key_policy": "Strict", "host_key_fingerprint": pin + "="})))
+            assert r['status'] == 'success'
+            assert r['host_key_policy'] == 'strict'
+            assert r['host_key_fingerprint'] == pin
+
+            bad = json.loads(extract_result_text(await client.call_tool("ssh_conn_add_host", {
+                "user": "x", "host": f"bad{stamp}", "password": "x", "host_key_policy": "yes"})))
+            assert bad['status'] == 'error' and 'host_key_policy' in bad['error']
+
+            # An unrelated update must keep both fields.
+            r = json.loads(extract_result_text(await client.call_tool("ssh_host_update", {
+                "host_name": key, "description": "d"})))
+            assert r['status'] == 'success'
+            entry = next(h for h in json.loads(extract_result_text(
+                await client.call_tool("ssh_host_list", {})))['hosts'] if h['key'] == key)
+            assert entry['host_key_policy'] == 'strict'
+            assert entry['host_key_fingerprint'] == pin
+            assert 'password' not in entry
+
+            # Clearing with "" goes back to the default / removes the pin.
+            r = json.loads(extract_result_text(await client.call_tool("ssh_host_update", {
+                "host_name": key, "host_key_policy": "", "host_key_fingerprint": ""})))
+            assert r['status'] == 'success'
+            stored = _server.host_manager.get_host(key)
+            assert stored['host_key_policy'] is None
+            assert stored['host_key_fingerprint'] is None
+        finally:
+            _server.host_manager.remove_host(key)

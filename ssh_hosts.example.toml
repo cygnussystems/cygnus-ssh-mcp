@@ -34,3 +34,15 @@ key_passphrase = "key_passphrase"
 port = 22
 sudo_password = "sudo_pass"
 alias = "enc"
+
+# Host-key checking (1.7.0+). Default is "accept-new": the first connect records the
+# host's key in ~/.mcp_ssh_known_hosts, and a later connect presenting a different key
+# is refused. "strict" accepts only hosts already in ~/.ssh/known_hosts or
+# ~/.mcp_ssh_known_hosts (or pinned below); "off" accepts any key (unsafe).
+["admin@critical.example.com"]
+keyfile = "~/.ssh/id_ed25519"
+port = 22
+alias = "critical"
+host_key_policy = "strict"
+# Optional pin - what `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` prints on the host
+host_key_fingerprint = "SHA256:AAAAexampleexampleexampleexampleexampleexample"

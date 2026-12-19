@@ -10,6 +10,7 @@ import logging
 import threading
 import select
 from typing import Optional, Callable, Dict, Deque, Any, Union, List, Literal
+from cygnus_ssh_mcp import host_keys
 from cygnus_ssh_mcp.ops.history import CommandHistoryManager
 from cygnus_ssh_mcp.ps_encode import powershell_encoded_command as _powershell_encoded_command
 from cygnus_ssh_mcp.models import report_progress
@@ -52,7 +53,8 @@ class SshClient:
     """
     def __init__(self, host, user, port=22, keyfile=None, key_passphrase=None,
                  password=None, sudo_password=None,
-                 connect_timeout=10, history_limit=50, tail_keep=None):
+                 connect_timeout=10, history_limit=50, tail_keep=None,
+                 host_key_policy=None, host_key_fingerprint=None):
         # Initialize platform detection
         self.os_type = None  # 'windows', 'linux', 'macos', or 'flex' (any other
                               # responsive POSIX kernel - see _detect_os/_create_operations)
@@ -100,8 +102,9 @@ class SshClient:
         
         # Setup Paramiko client
         self._client = paramiko.SSHClient()
-        self._client.load_system_host_keys()
-        self._client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+        self.host_key_fingerprint = host_keys.validate_fingerprint(host_key_fingerprint)
+        self.host_key_policy = host_keys.configure_client(
+            self._client, host_key_policy, self.host_key_fingerprint)
 
         # Connect and detect OS
         self._connect()
@@ -583,11 +586,21 @@ rm -rf "$PROBE_DIR" 2>/dev/null
 
         try:
             self._client.connect(**kwargs)
+            host_keys.check_pin(self._client, self.host, self.port, self.host_key_fingerprint)
             self._logger.info("Connection successful.")
             # Keepalives keep an idle connection from being dropped silently by NAT /
             # firewall idle timeouts, and let paramiko notice a dead peer (it used to
             # look "active" after an overnight idle while the link was long gone).
             self._client.get_transport().set_keepalive(self.KEEPALIVE_SECONDS)
+        except host_keys.HostKeyRefused as e:
+            self._logger.error(f"Host key refused: {e}")
+            self._client.close()
+            raise
+        except paramiko.BadHostKeyException as e:
+            self._client.close()
+            refused = host_keys.refusal_from_bad_host_key(e)
+            self._logger.error(f"Host key refused: {refused}")
+            raise refused from e
         except Exception as e:
             self._logger.error(f"Connection failed: {e}", exc_info=True)
             raise SshError(f"Connection failed: {e}") from e

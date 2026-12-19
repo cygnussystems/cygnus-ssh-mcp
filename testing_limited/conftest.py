@@ -37,9 +37,13 @@ from cygnus_ssh_mcp import server as _server  # noqa: E402
 from cygnus_ssh_mcp.host_manager import SshHostManager  # noqa: E402
 
 # Throwaway host config, never the user's real ~/.mcp_ssh_hosts.toml
+_LIMITED_CONFIG_DIR = Path(tempfile.mkdtemp(prefix="mcp_ssh_limited_hosts_"))
 _server.host_manager = _server._default_host_manager = SshHostManager(
-    config_path=Path(tempfile.mkdtemp(prefix="mcp_ssh_limited_hosts_")) / "mcp_ssh_hosts.toml"
+    config_path=_LIMITED_CONFIG_DIR / "mcp_ssh_hosts.toml"
 )
+# ...and a throwaway known-hosts file, so test VMs' keys never land in the user's
+# real ~/.mcp_ssh_known_hosts (host-key checking is on by default since 1.7.0).
+os.environ.setdefault("MCP_SSH_KNOWN_HOSTS", str(_LIMITED_CONFIG_DIR / "known_hosts"))
 
 
 @dataclass(frozen=True)

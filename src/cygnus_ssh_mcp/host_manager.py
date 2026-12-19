@@ -102,7 +102,9 @@ class SshHostManager:
                     'alias': str(config_details.get('alias', '')) if 'alias' in config_details else None,
                     'description': str(config_details.get('description', '')) if 'description' in config_details else None,
                     'keyfile': str(config_details.get('keyfile', '')) if 'keyfile' in config_details else None,
-                    'key_passphrase': str(config_details.get('key_passphrase', '')) if 'key_passphrase' in config_details else None
+                    'key_passphrase': str(config_details.get('key_passphrase', '')) if 'key_passphrase' in config_details else None,
+                    'host_key_policy': str(config_details['host_key_policy']) if 'host_key_policy' in config_details else None,
+                    'host_key_fingerprint': str(config_details['host_key_fingerprint']) if 'host_key_fingerprint' in config_details else None,
                 }
             return loaded_hosts
         except FileNotFoundError:
@@ -195,7 +197,8 @@ class SshHostManager:
     def add_host(self, user: str, host: str, port: int, password: Optional[str] = None,
                  sudo_password: Optional[str] = None, alias: Optional[str] = None,
                  description: Optional[str] = None, keyfile: Optional[str] = None,
-                 key_passphrase: Optional[str] = None):
+                 key_passphrase: Optional[str] = None, host_key_policy: Optional[str] = None,
+                 host_key_fingerprint: Optional[str] = None):
         """Add or update a host configuration. The key will be 'user@host'.
 
         Either password or keyfile (or both) must be provided.
@@ -216,7 +219,9 @@ class SshHostManager:
             'alias': alias,
             'description': description,
             'keyfile': keyfile,
-            'key_passphrase': key_passphrase
+            'key_passphrase': key_passphrase,
+            'host_key_policy': host_key_policy,
+            'host_key_fingerprint': host_key_fingerprint,
         }
         self._save_hosts(current_hosts)
 
@@ -260,6 +265,10 @@ class SshHostManager:
                     host_table.add('alias', details['alias'])
                 if details.get('description'):
                     host_table.add('description', details['description'])
+                if details.get('host_key_policy'):
+                    host_table.add('host_key_policy', details['host_key_policy'])
+                if details.get('host_key_fingerprint'):
+                    host_table.add('host_key_fingerprint', details['host_key_fingerprint'])
                 doc[key] = host_table
 
             with open(self.config_path, 'w') as f:
