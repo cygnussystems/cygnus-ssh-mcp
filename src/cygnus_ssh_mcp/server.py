@@ -27,6 +27,7 @@ from typing import Annotated, Optional, Literal, Dict, Any, List, Union
 from datetime import datetime, UTC
 from cygnus_ssh_mcp.client import SshClient
 from cygnus_ssh_mcp import host_keys
+from cygnus_ssh_mcp.tool_annotations import annotations_for
 from cygnus_ssh_mcp.models import SshError, CommandTimeout, CommandRuntimeTimeout, CommandFailed, SudoRequired, BusyError, CwdNotFound, OutputLimits, OperationProgress, set_current_progress, report_progress
 from cygnus_ssh_mcp.ps_encode import powershell_encoded_command
 from cygnus_ssh_mcp.ops.capability_gate import describe_capabilities
@@ -154,6 +155,15 @@ try:
 except Exception as e:
     logger.critical(f"Failed to create MCP instance: {e}", exc_info=True)
     sys.exit(1)
+
+
+def ssh_tool():
+    """Register a tool with its MCP annotations from tool_annotations - the one place
+    that classifies every tool as read-only, additive or destructive. A tool missing
+    from that table raises at import time, so none can ship unannotated."""
+    def decorator(fn):
+        return mcp.tool(annotations=annotations_for(fn.__name__))(fn)
+    return decorator
 
 
 # ===================
@@ -564,7 +574,7 @@ def _operation_status_response(op, waited):
     return response
 
 
-@mcp.tool()
+@ssh_tool()
 async def list_tools() -> list:
     """
     Retrieves a list of all available tools on this MCP server,
@@ -603,7 +613,7 @@ async def list_tools() -> list:
     return available_tools
 
 
-@mcp.tool()
+@ssh_tool()
 async def ssh_conn_is_connected() -> bool:
     """
     Check whether there is a WORKING SSH connection - a real round trip to the host (a
@@ -633,7 +643,7 @@ async def ssh_conn_is_connected() -> bool:
     return False
 
 
-@mcp.tool()
+@ssh_tool()
 @operation_tool
 async def ssh_conn_connect(
     host_name: Annotated[str, Field(description="The 'user@hostname' identifier or alias of a pre-configured host")]
@@ -754,7 +764,7 @@ async def ssh_conn_connect(
         raise
 
 
-@mcp.tool()
+@ssh_tool()
 async def ssh_conn_add_host(
     user: Annotated[str, Field(description="Username for authentication")],
     host: Annotated[str, Field(description="Hostname or IP address")],
@@ -903,7 +913,7 @@ async def ssh_conn_add_host(
         raise
 
 
-@mcp.tool()
+@ssh_tool()
 async def ssh_host_update(
     host_name: Annotated[str, Field(description="The 'user@hostname' key or alias of the host to update")],
     password: Annotated[Optional[str], Field(description="New password. Omit to leave unchanged; pass an empty string to clear it (e.g. when switching to key-only auth)", json_schema_extra={"secret": True})] = None,
@@ -1031,7 +1041,7 @@ async def ssh_host_update(
     }
 
 
-@mcp.tool()
+@ssh_tool()
 @operation_tool
 async def ssh_conn_status() -> dict:
     """
@@ -1065,7 +1075,7 @@ async def ssh_conn_status() -> dict:
         raise
 
 
-@mcp.tool()
+@ssh_tool()
 @operation_tool
 async def ssh_conn_host_info() -> dict:
     """
@@ -1100,7 +1110,7 @@ async def ssh_conn_host_info() -> dict:
         raise
 
 
-@mcp.tool()
+@ssh_tool()
 async def ssh_host_use_config(
     config_path: Annotated[Optional[str], Field(description="Path to an alternate host configuration TOML file to switch to. Omit or pass an empty string to revert to the server's default configuration file")] = None
 ) -> dict:
@@ -1173,7 +1183,7 @@ async def ssh_host_use_config(
     }
 
 
-@mcp.tool()
+@ssh_tool()
 async def ssh_host_list() -> dict:
     """
     List all configured SSH hosts with their aliases and descriptions. This is the
@@ -1215,7 +1225,7 @@ async def ssh_host_list() -> dict:
         "config_path": str(host_manager.config_path)
     }
 
-@mcp.tool()
+@ssh_tool()
 async def ssh_host_remove(
     host_name: Annotated[str, Field(description="The 'user@hostname' identifier of the host to remove")]
 ) -> dict:
@@ -1248,7 +1258,7 @@ async def ssh_host_remove(
         logger.error(f"Failed to remove host configuration for {host_name}: {e}")
         raise
 
-@mcp.tool()
+@ssh_tool()
 @operation_tool
 async def ssh_host_disconnect() -> dict:
     """
@@ -1290,7 +1300,7 @@ async def ssh_host_disconnect() -> dict:
             'was_connected': mcp.ssh_client is not None
         }
 
-@mcp.tool()
+@ssh_tool()
 @operation_tool
 async def ssh_conn_verify_sudo() -> dict:
     """
@@ -1393,7 +1403,7 @@ async def ssh_conn_verify_sudo() -> dict:
 # ===================
 
 
-@mcp.tool()
+@ssh_tool()
 @threaded_tool
 async def ssh_task_status(
     pid: Annotated[int, Field(description="Process ID to check status for")]
@@ -1435,7 +1445,7 @@ async def ssh_task_status(
         raise
 
 
-@mcp.tool()
+@ssh_tool()
 @threaded_tool
 async def ssh_task_kill(
     pid: Annotated[int, Field(description="Process ID to terminate")],
@@ -1556,7 +1566,7 @@ def _output_fields(handle, stdout_key='output', stderr_key='stderr'):
     return fields
 
 
-@mcp.tool()
+@ssh_tool()
 async def ssh_cmd_run(
         command: Annotated[str, Field(description="Command to execute on remote host")],
         io_timeout: Annotated[float, Field(description="Max seconds of SILENCE (no output) before giving up on waiting. Does NOT kill the remote command - hands off to background monitoring and returns control to you. Note a single call never blocks longer than the server's wait cap (default 50s, since most MCP clients abort tool calls at ~60s) - raising this above that only matters for how long silence is tolerated within the cap. For package installs, Docker pulls, large downloads or compilation, prefer ssh_task_launch. If hit, call ssh_cmd_check_status or ssh_cmd_output to check back rather than rerunning.")] = 60.0,
@@ -1812,7 +1822,7 @@ async def ssh_cmd_run(
         }
 
 
-@mcp.tool()
+@ssh_tool()
 @threaded_tool
 async def ssh_cmd_kill(
     handle_id: Annotated[int, Field(description="Command handle ID to kill - the 'id' field from ssh_cmd_run's response")],
@@ -1904,7 +1914,7 @@ async def ssh_cmd_kill(
         raise
 
 
-@mcp.tool()
+@ssh_tool()
 async def ssh_cmd_check_status(
     handle_id: Annotated[int, Field(description="Command handle ID to check status for - the 'id' returned by ssh_cmd_run, including in its io_timeout/wait_timeout response")],
     wait_seconds: Annotated[float, Field(description="Seconds to wait before checking. Clamped to the server's per-call wait cap (default 50s, since most MCP clients abort tool calls at ~60s) - the response's waited_seconds shows the wait actually applied. Short waits (1-10s) with repeated polling work best.", gt=0)] = 5.0
@@ -2103,7 +2113,7 @@ async def ssh_cmd_check_status(
         }
 
 
-@mcp.tool()
+@ssh_tool()
 async def ssh_cmd_output(
         handle_id: Annotated[int, Field(description="Command handle ID - the 'id' field from ssh_cmd_run's response")],
         lines: Annotated[Optional[int], Field(description="How many lines to return. Without start_line: the most recent N lines (default 50). With start_line: N lines from there (default 50).")] = None,
@@ -2152,7 +2162,7 @@ async def ssh_cmd_output(
         raise
 
 
-@mcp.tool()
+@ssh_tool()
 async def ssh_cmd_clear_history() -> dict:
     """
     Clear the command history for the current SSH connection, including finished
@@ -2183,7 +2193,7 @@ async def ssh_cmd_clear_history() -> dict:
         logger.error(f"Failed to clear command history: {e}")
         raise
 
-@mcp.tool()
+@ssh_tool()
 async def ssh_cmd_history(
         limit: Annotated[Optional[int], Field(description="Number of history entries to return", ge=1)] = None,
         include_output: Annotated[bool, Field(description="Include command output snippets")] = False,
@@ -2273,7 +2283,7 @@ async def ssh_cmd_history(
         raise
 
 
-@mcp.tool()
+@ssh_tool()
 @operation_tool
 async def ssh_task_launch(
         command: Annotated[str, Field(description="Command to execute in the background")],
@@ -2336,7 +2346,7 @@ async def ssh_task_launch(
 # Dir Operation Tools
 # ===================
 
-@mcp.tool()
+@ssh_tool()
 @operation_tool
 async def ssh_dir_mkdir(
     path: Annotated[str, Field(description="Directory path to create")],
@@ -2380,7 +2390,7 @@ async def ssh_dir_mkdir(
         raise
 
 
-@mcp.tool()
+@ssh_tool()
 @operation_tool
 async def ssh_dir_remove(
     path: Annotated[str, Field(description="Directory path to remove")],
@@ -2421,7 +2431,7 @@ async def ssh_dir_remove(
         raise
 
 
-@mcp.tool()
+@ssh_tool()
 @operation_tool
 async def ssh_dir_list_files_basic(
     path: Annotated[str, Field(description="Directory path to list")]
@@ -2452,7 +2462,7 @@ async def ssh_dir_list_files_basic(
 # ===================
 
 
-@mcp.tool()
+@ssh_tool()
 @operation_tool
 async def ssh_file_stat(
     path: Annotated[str, Field(description="File or directory path to get information about")]
@@ -2530,7 +2540,7 @@ async def ssh_file_stat(
         return {"exists": None, "path": path, "error": f"Couldn't check this path: {str(e)}"}
 
 
-@mcp.tool()
+@ssh_tool()
 @operation_tool
 async def ssh_file_read(
     file_path: Annotated[str, Field(description="Path to the file to read")],
@@ -2585,7 +2595,7 @@ async def ssh_file_read(
         }
 
 
-@mcp.tool()
+@ssh_tool()
 @operation_tool
 async def ssh_file_find_lines_with_pattern(
     file_path: Annotated[str, Field(description="Path to the file to search")],
@@ -2627,7 +2637,7 @@ async def ssh_file_find_lines_with_pattern(
         logger.error(f"Failed to search file: {e}")
         raise
 
-@mcp.tool()
+@ssh_tool()
 @operation_tool
 async def ssh_file_get_context_around_line(
     file_path: Annotated[str, Field(description="Path to the file")],
@@ -2661,7 +2671,7 @@ async def ssh_file_get_context_around_line(
         logger.error(f"Failed to get context: {e}")
         raise
 
-@mcp.tool()
+@ssh_tool()
 @operation_tool
 async def ssh_file_replace_line(
     file_path: Annotated[str, Field(description="Path to the file to modify")],
@@ -2758,7 +2768,7 @@ class NewLinesModel(BaseModel):
         return [str(value)]
 
 
-@mcp.tool()
+@ssh_tool()
 @operation_tool
 async def ssh_file_replace_line_multi(
     file_path: Annotated[str, Field(description="Path to the file to modify")],
@@ -2841,7 +2851,7 @@ async def ssh_file_replace_line_multi(
         raise
 
 
-@mcp.tool()
+@ssh_tool()
 @operation_tool
 async def ssh_file_transfer(
         direction: Annotated[Literal['upload', 'download'], Field(description="Transfer direction")],
@@ -2933,7 +2943,7 @@ async def ssh_file_transfer(
         raise
 
 
-@mcp.tool()
+@ssh_tool()
 @operation_tool
 async def ssh_dir_transfer(
         direction: Annotated[Literal['upload', 'download'], Field(description="Transfer direction")],
@@ -2994,7 +3004,7 @@ async def ssh_dir_transfer(
 
 
 #
-@mcp.tool()
+@ssh_tool()
 @operation_tool
 async def ssh_file_insert_lines_after_match(
     file_path: Annotated[str, Field(description="Path to the file to modify")],
@@ -3061,7 +3071,7 @@ async def ssh_file_insert_lines_after_match(
         logger.error(f"Failed to insert lines: {e}")
         raise
 
-@mcp.tool()
+@ssh_tool()
 @operation_tool
 async def ssh_file_delete_line_by_content(
     file_path: Annotated[str, Field(description="Path to the file to modify")],
@@ -3094,7 +3104,7 @@ async def ssh_file_delete_line_by_content(
         logger.error(f"Failed to delete line: {e}")
         raise
 
-@mcp.tool()
+@ssh_tool()
 @operation_tool
 async def ssh_file_copy(
     source_path: Annotated[str, Field(description="Source file path")],
@@ -3129,7 +3139,7 @@ async def ssh_file_copy(
         raise
 
 
-@mcp.tool()
+@ssh_tool()
 @operation_tool
 async def ssh_file_write(
         file_path: Annotated[str, Field(description="Path to the file to write to")],
@@ -3418,7 +3428,7 @@ async def ssh_file_write(
             'error': str(e)
         }
 
-@mcp.tool()
+@ssh_tool()
 @operation_tool
 async def ssh_file_move(
         source: Annotated[str, Field(description="Source file or directory path")],
@@ -3454,7 +3464,7 @@ async def ssh_file_move(
 # Directory Operation Tools
 # ===========================
 
-@mcp.tool()
+@ssh_tool()
 @operation_tool
 async def ssh_dir_search_glob(
     path: Annotated[str, Field(description="Base directory to search from")],
@@ -3498,7 +3508,7 @@ async def ssh_dir_search_glob(
         raise
 
 
-@mcp.tool()
+@ssh_tool()
 @operation_tool
 async def ssh_dir_calc_size(
     path: Annotated[str, Field(description="Directory path to calculate size for")]
@@ -3533,7 +3543,7 @@ async def ssh_dir_calc_size(
         raise
 
 
-@mcp.tool()
+@ssh_tool()
 @operation_tool
 async def ssh_dir_delete(
     path: Annotated[str, Field(description="Directory path to delete")],
@@ -3569,7 +3579,7 @@ async def ssh_dir_delete(
         raise
 
 
-@mcp.tool()
+@ssh_tool()
 @operation_tool
 async def ssh_dir_batch_delete_files(
     path: Annotated[str, Field(description="Base directory to search in")],
@@ -3609,7 +3619,7 @@ async def ssh_dir_batch_delete_files(
         raise
 
 
-@mcp.tool()
+@ssh_tool()
 @operation_tool
 async def ssh_dir_list_advanced(
     path: Annotated[str, Field(description="Directory path to list")],
@@ -3653,7 +3663,7 @@ async def ssh_dir_list_advanced(
         raise
 
 
-@mcp.tool()
+@ssh_tool()
 @operation_tool
 async def ssh_dir_search_files_content(
         dir_path: Annotated[str, Field(description="Directory to search in")],
@@ -3712,7 +3722,7 @@ async def ssh_dir_search_files_content(
         raise
 
 
-@mcp.tool()
+@ssh_tool()
 @operation_tool
 async def ssh_dir_copy(
         source_path: Annotated[str, Field(description="Source directory path")],
@@ -3761,7 +3771,7 @@ async def ssh_dir_copy(
 # Archive Operation Tools
 # ===========================
 
-@mcp.tool()
+@ssh_tool()
 @operation_tool
 async def ssh_archive_create(
     source_path: Annotated[str, Field(description="Directory to archive")],
@@ -3837,7 +3847,7 @@ def _summarize_extraction(result, strip_top_level):
     return summary
 
 
-@mcp.tool()
+@ssh_tool()
 @operation_tool
 async def ssh_archive_extract(
     archive_path: Annotated[str, Field(description="Path to the archive file")],
