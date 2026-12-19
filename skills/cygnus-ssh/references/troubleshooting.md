@@ -1,0 +1,63 @@
+# Troubleshooting
+
+Symptom -> likely cause -> what to do.
+
+## Connection and hosts
+
+| Symptom | Cause | Do |
+|---|---|---|
+| Host not found on connect | Wrong alias, or a different config file is active | `ssh_host_list` (check `config_path`); `ssh_host_use_config()` with no argument restores the default file |
+| Auth failure | Wrong/rotated password, key not authorized | Ask the user; fix with `ssh_host_update` - never read the config file |
+| "Host key ... has changed" or "doesn't match its pinned fingerprint" | Host reinstalled / keys regenerated - or the connection is being intercepted | Stop. Tell the user both fingerprints from the error; they check the key on the host. Don't switch `host_key_policy` to `off` or change the pin yourself |
+| "not in any known-hosts file and host_key_policy is 'strict'" | First connect to a host set to `strict` | Tell the user the presented fingerprint; they pin it (`ssh_host_update host_key_fingerprint=...`) after checking it on the host |
+| Connect succeeds, every command rejected | Device allows login but no shell (e.g. Synology SRM router, restricted vendor CLI) | Nothing to fix from here; tell the user the account has no shell access |
+| Tools worked earlier, now error | Connection died while idle (firewall/NAT timeout, host reboot) | `ssh_conn_is_connected` (real round trip), then `ssh_conn_connect` again |
+| `ssh_conn_add_host` returns an error with `existing_config` | That `user@host` already exists | Use it via `ssh_conn_connect`, or change fields with `ssh_host_update` |
+| Acting on the wrong machine | Only one connection is active; you connected elsewhere | `ssh_conn_status` shows the current host |
+
+## Commands
+
+| Symptom | Cause | Do |
+|---|---|---|
+| `status: busy` | Another tool call is still waiting in the foreground | Poll the handle it names with `ssh_cmd_check_status`, then retry |
+| `io_timeout` on something that should be quick | It is waiting for input (password, `[Y/n]`, pager) | `ssh_cmd_kill`, rerun non-interactively (`-y`, `--no-pager`, `DEBIAN_FRONTEND=noninteractive`) |
+| `io_timeout` / `wait_timeout` on long work | Normal - it's still running | Poll `ssh_cmd_check_status`; don't rerun. Next time use `ssh_task_launch` |
+| `wait_capped: true` | You asked to wait longer than the server's cap (default 50 s) | Expected. Poll the handle |
+| `not_found` for a handle | Handles are per connection; you reconnected | Verify the effect directly (service state, file contents, `ps`) |
+| `cwd_not_found` | The `cwd` directory doesn't exist | Nothing ran. Fix the path |
+| `cd` "didn't work" | Each call is a new process | Chain `cd dir && cmd` or use `cwd=` |
+| `command not found` for something installed | Non-interactive shells don't load the profile; PATH is shorter | Use the full path (`/usr/local/bin/x`, `/opt/homebrew/bin/x`), or `bash -lc '...'` |
+| `success` but there's text in `stderr` | Warnings/progress go to stderr | Read it; it's often relevant |
+| Output cut off | Inline cap ~32 KB per stream | `ssh_cmd_output(handle_id, start_line=...)` or redirect to a file |
+| Garbled non-ASCII text on Windows | Console code page | Read files with `ssh_file_read`; keep printed output ASCII |
+| PowerShell syntax error on Windows | Commands run under cmd.exe | `powershell -NoProfile -Command "..."` |
+
+## Sudo
+
+| Symptom | Cause | Do |
+|---|---|---|
+| `sudo_required` | No usable elevation (no sudo, wrong sudo password, not in sudoers) | `ssh_conn_verify_sudo`; ask the user to set `sudo_password` via `ssh_host_update` |
+| Windows + `use_sudo=True` errors | Windows has no sudo | Reconnect with an Administrator account |
+| BusyBox / Alpine: no sudo | Not installed, or `doas` only | Connect as root if the user agrees, or skip privileged steps |
+
+## Files
+
+| Symptom | Cause | Do |
+|---|---|---|
+| Line tool: "matches 0 lines" | Text differs (whitespace inside the line, tabs, comment marker) | `ssh_file_find_lines_with_pattern` and copy the exact line |
+| Line tool: "matches N lines" | Not unique | Use a longer unique line, `insert_lines_after_match` on a unique neighbor, or rewrite with `ssh_file_write` |
+| "SFTP is not available on this host" | No SFTP, or a chrooted one (OpenWrt, Synology DSM) | Use shell commands; see platforms.md, "Hosts without usable SFTP" |
+| `ssh_file_write` returns `success: false` | Missing parent dir or no permission | `create_dirs=True` and/or `use_sudo=True` |
+| Permission denied reading | Root-only file | `ssh_cmd_run("cat f", use_sudo=True)` |
+| `ssh_dir_delete` "deleted" nothing | `dry_run` defaults to `True` | Review the preview, then pass `dry_run=False` |
+| `ssh_dir_list_advanced` refuses | BusyBox `find` without `-printf` | Use the fallback named in the error |
+| Archive extract fails on Linux with a `.zip` | Linux extractor handles tar only | Unzip with `ssh_cmd_run("unzip ...")` if installed |
+| Transfer returns `in_progress` | Large file | Poll `ssh_cmd_check_status(handle_id)` for `progress` |
+
+## Background tasks
+
+| Symptom | Cause | Do |
+|---|---|---|
+| `ssh_task_status` says `exited` - but did it work? | Status is liveness only | Read the log; record `echo EXIT:$?` in the command next time |
+| Log file empty | Program buffers output when not on a TTY | `stdbuf -oL cmd`, `python -u`, or wait until it exits |
+| Killed task's child keeps running | Started with sudo, killed without sudo | `ssh_task_kill(pid, use_sudo=True)` (kills the process group) |
