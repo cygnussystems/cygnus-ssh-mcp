@@ -1,5 +1,58 @@
 # Changelog
 
+## 1.7.0 - unreleased
+
+A security and supply-chain release. The aim: an agent with SSH access should only
+connect to the hosts you meant, clients should be able to tell reading from changing,
+and nothing the server depends on should carry a known vulnerability.
+
+### Security
+
+- **Host keys are verified.** Every connection used to accept any host key (paramiko's
+  `AutoAddPolicy`), so a man-in-the-middle could impersonate a host. Now the first
+  connection to a host records its key in `~/.mcp_ssh_known_hosts` and later
+  connections refuse a different key. New per-host settings: `host_key_policy`
+  (`accept-new`, the default; `strict`; or `off`, the old behaviour) and
+  `host_key_fingerprint` (pin a `SHA256:...` key). `~/.ssh/known_hosts` is read but
+  never written. A refusal names both fingerprints and how to fix it.
+  `MCP_SSH_HOST_KEY_POLICY` and `MCP_SSH_KNOWN_HOSTS` change the defaults.
+- **Archive extraction stays inside its destination.** `ssh_dir_transfer` downloads
+  unpack a remote archive on the local machine; a crafted archive (`../` paths,
+  absolute paths, links pointing outside) could write anywhere the server's user
+  could. Such archives are now refused.
+- **Tool annotations.** Every tool declares `readOnlyHint`, `destructiveHint`,
+  `idempotentHint`, `openWorldHint` and a `title`, so MCP clients can skip
+  confirmation for reads and ask before commands, deletes and overwrites.
+- **Dependencies.** fastmcp 3.4.13+ (fixes GHSA-gpgx-58w2-xwwf and the other 3.x
+  advisories), paramiko 5 (fixes CVE-2026-44405), upper bounds on every runtime
+  dependency, and a committed `uv.lock`. CI runs `pip-audit` against it.
+- **`SECURITY.md`** with a reporting channel and the threat model; a **Security model**
+  section in the README.
+
+### Changed
+
+- The server starts even when it can't create its hosts file (read-only or missing
+  home directory, sandboxes): it logs a warning and runs with no hosts, instead of
+  failing at import. The hosts file is now created with mode `0600` from the start.
+- **The cygnus-ssh Agent Skill ships with each release** as
+  `cygnus-ssh-skill-<version>.zip`, and lives in `skills/cygnus-ssh/` in the source
+  tree. It now covers host-key refusals and client approval prompts.
+- Releases publish to the official MCP Registry automatically (`server.json`), so
+  registry mirrors stop showing an old version.
+
+### Deprecated
+
+- When a host has no `sudo_password`, its login password is still used for sudo. 2.0
+  will make that opt-in (`sudo_reuse_login_password = true`). Set `sudo_password`
+  explicitly to be unaffected.
+
+### Testing
+
+- CI on every push: ruff, the unit tests on Python 3.10-3.13 (plus Windows and macOS),
+  and the dependency audit. The README badge now shows the real result.
+- New unit tests: host-key policies against an in-process SSH server, archive path
+  traversal, tool annotations, clean start in an empty home, and the skill package.
+
 ## 1.6.1 - 2026-09-29
 
 Two fixes found by running the test suite from every client platform (Windows, macOS, Linux)
