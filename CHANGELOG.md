@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.7.0 - unreleased
+## 1.7.0 - 2026-12-20
 
 A security and supply-chain release. The aim: an agent with SSH access should only
 connect to the hosts you meant, clients should be able to tell reading from changing,
