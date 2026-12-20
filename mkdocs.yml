@@ -1,5 +1,5 @@
 site_name: cygnus-ssh-mcp
-site_description: The most powerful SSH MCP server for AI assistants
+site_description: An SSH MCP server for AI assistants - administer Linux, macOS and Windows servers with 46 purpose-built tools
 site_url: https://cygnussystems.github.io/cygnus-ssh-mcp/
 repo_url: https://github.com/cygnussystems/cygnus-ssh-mcp
 repo_name: cygnussystems/cygnus-ssh-mcp
