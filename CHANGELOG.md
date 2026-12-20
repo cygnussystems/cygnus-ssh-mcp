@@ -37,6 +37,14 @@ Fixes from the first test of the Agent Skill with fresh agents.
   "older than N days" clean-ups; the two host-key refusals and their different fixes;
   the handle field is described as it is now.
 
+### Testing
+
+- New unit tests check the tools against their own descriptions, with no host needed:
+  the fields of every completed `ssh_cmd_run` response, the statuses the description
+  lists, the no-sudo explanation in all three tools that give it, `has_sudo` against
+  the capability probe, the `ssh_task_status` wait, the host-key warnings and
+  invalid-value errors, and `--config ~/...`.
+
 ## 1.7.0 - 2026-12-20
 
 A security and supply-chain release. The aim: an agent with SSH access should only

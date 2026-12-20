@@ -70,3 +70,21 @@ async def test_starts_when_hosts_file_cannot_be_created(tmp_path):
 
     assert len(tools) == EXPECTED_TOOL_COUNT
     assert not unwritable.exists()
+
+
+def test_config_argument_expands_the_home_directory(monkeypatch, tmp_path):
+    """MCP clients start the server without a shell, so `--config ~/hosts.toml` arrives
+    with the `~` still in it (1.7.0: the server created a folder literally named '~')."""
+    import sys
+    from cygnus_ssh_mcp import server
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    monkeypatch.setattr(sys, "argv", ["cygnus-ssh-mcp", "--config", "~/my_hosts.toml"])
+    monkeypatch.setattr(server, "host_manager", server.host_manager)
+    monkeypatch.setattr(server, "_default_host_manager", server._default_host_manager)
+    monkeypatch.setattr(server, "max_foreground_wait", server.max_foreground_wait)
+    monkeypatch.setattr(server.mcp, "run", lambda *a, **k: None)
+    server.main()
+    assert server.host_manager.config_path == tmp_path / "my_hosts.toml"
+    assert (tmp_path / "my_hosts.toml").exists()
+    assert not (tmp_path / "~").exists()
