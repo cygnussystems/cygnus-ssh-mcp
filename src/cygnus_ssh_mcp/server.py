@@ -1396,11 +1396,16 @@ async def ssh_conn_verify_sudo() -> dict:
                         logger.debug(f"Sudo group check failed: {e2}")
                         requires_password = False
                 
-        return {
+        result = {
             "available": passwordless or requires_password,
             "passwordless": passwordless,
             "requires_password": requires_password
         }
+        # No sudo binary at all (routers, minimal systems): say so, and tell a root login
+        # that it doesn't need sudo - all-false alone reads as "you can't do admin work".
+        if not result["available"] and mcp.ssh_client.capabilities.get('sudo') is False:
+            result["note"] = mcp.ssh_client.run_ops._no_sudo_message()
+        return result
     except Exception as e:
         logger.error(f"Failed to verify sudo access: {e}")
         raise

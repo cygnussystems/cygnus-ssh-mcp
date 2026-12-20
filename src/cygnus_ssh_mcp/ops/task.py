@@ -177,6 +177,8 @@ class SshTaskOperations(ABC):
                             f"Choose another stdout_log/stderr_log path."
                         )
                     if line.startswith("SUDO_FAILED:"):
+                        if self.ssh_client.capabilities.get('sudo') is False:
+                            raise SshError(f"Task NOT launched: {self.ssh_client.run_ops._no_sudo_message()}")
                         raise SshError(
                             f"Task NOT launched: sudo failed: {line.split(':', 1)[1].strip() or 'unknown error'}. "
                             f"Check with ssh_conn_verify_sudo."

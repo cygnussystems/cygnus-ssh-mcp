@@ -122,7 +122,8 @@ shells) and read it from the log. **To wait for a task**, call
 `ssh_task_status(pid, wait_seconds=30)` until `running` is false, then read the
 log (`wait_seconds` needs server 1.7.1+; on an older server call it without, a
 few times). Don't wait through `ssh_cmd_run` - no `sleep 45; ps -p PID`, no
-`while kill -0 ...` loop: the status tool is the one that waits.
+`while kill -0 ...` loop: the status tool is the one that waits. One status
+call at a time; parallel waits on the same PID gain nothing.
 
 ## Files
 

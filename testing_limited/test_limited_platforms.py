@@ -40,6 +40,12 @@ async def test_use_sudo_without_sudo_answers_sudo_required(session):
     result = await s.call("ssh_cmd_run", {"command": "id -u", "use_sudo": True})
     assert result.get('status') == 'sudo_required', result
     assert "not installed" in result.get('error', ''), result
+    # The same explanation from the other two places an agent meets it.
+    verify = await s.call("ssh_conn_verify_sudo")
+    assert verify.get('available') is False and "not installed" in verify.get('note', ''), verify
+    launch = await s.call("ssh_task_launch", {"command": "true", "use_sudo": True,
+                                              "stdout_log": f"{s.workdir}/nosudo.log"})
+    assert "NOT launched" in str(launch) and "not installed" in str(launch), launch
 
 
 # --- connect: platform detection and capability reporting -------------------------------
