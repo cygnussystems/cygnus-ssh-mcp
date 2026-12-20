@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.7.1 - unreleased
+## 1.7.1 - 2026-12-20
 
 Fixes from the first test of the Agent Skill with fresh agents.
 
