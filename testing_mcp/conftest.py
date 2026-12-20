@@ -172,8 +172,16 @@ def setup_workspace():
         setup_linux_workspace()
 
 
-# Run workspace setup at module load time
-setup_workspace()
+def pytest_collection_finish(session):
+    """Prepare the remote workspace, but only when a test that needs the host was
+    collected. Unit tests (test_unit_*.py) need no SSH host, so a unit-only run (CI)
+    must not try to connect."""
+    needs_host = any(
+        not os.path.basename(str(item.fspath)).startswith('test_unit_')
+        for item in session.items
+    )
+    if needs_host and not session.config.option.collectonly:
+        setup_workspace()
 
 # =============================================================================
 # Test Environment Setup
