@@ -61,6 +61,11 @@ class SshRunOperations(ABC):
         """
         pass
 
+    def _send_sudo_password(self, chan) -> None:
+        """Feed the elevation password to the command's stdin, after it started.
+        No-op by default (Windows has no per-command elevation)."""
+        return None
+
     @abstractmethod
     def _check_sudo_error(self, handle, sudo_pwd_attempted: bool) -> bool:
         """
@@ -228,6 +233,8 @@ class SshRunOperations(ABC):
 
             # Execute command and capture PID
             chan = self._execute_command(cmd, io_timeout)
+            if sudo_pwd_attempted:
+                self._send_sudo_password(chan)
             self._capture_pid(chan, handle)
 
             # Monitor command execution
@@ -690,21 +697,34 @@ class SshRunOperations_Linux(SshRunOperations):
             elif sudo_n_exit_code == 1 and ("sudo:" in sudo_n_stderr or "password is required" in sudo_n_stderr.lower()):
                 if self.ssh_client.sudo_password:
                     self.logger.info("Sudo password provided. Using sudo with password.")
-                    # `<<<` (here-string) is bash/zsh-only and breaks under a
-                    # plain POSIX sh login shell - live-confirmed on FreeBSD
-                    # ("sh: Syntax error: redirection unexpected"), independent
-                    # of whether bash exists on the target at all. A plain pipe
-                    # is POSIX-portable everywhere.
-                    return (
-                        f"printf '%s\\n' {shlex.quote(self.ssh_client.sudo_password)} "
-                        f"| sudo -S -p '' {cmd_shell} -c {shlex.quote(cmd)}"
-                    ), True
+                    # The password is NOT part of the command: it is written to the
+                    # channel's stdin once the command has started (see
+                    # _send_sudo_password). Until 1.7.0 it was piped in with
+                    # "printf '%s\\n' <pw> | sudo -S ...", which put it in the login
+                    # shell's argv (readable by every user on the host via ps) and
+                    # in this server's own "Executing command" log line.
+                    # -k: ignore any cached sudo login, so sudo always asks and
+                    # always consumes the password line. Without it, a login cached
+                    # since the 'sudo -n' pre-check (e.g. by a handed-off command on
+                    # this connection) would leave the line unread, and the user's
+                    # command would receive the password on its own stdin.
+                    return f"sudo -k -S -p '' {cmd_shell} -c {shlex.quote(cmd)}", True
                 else:
                     raise SudoRequired(cmd)
             else:
                 raise CommandFailed(sudo_n_exit_code, "", sudo_n_stderr)
         except Exception as e:
             raise SshError(f"Failed during sudo pre-check: {e}") from e
+
+    def _send_sudo_password(self, chan) -> None:
+        """Write the sudo password to the started command's stdin, then close stdin.
+
+        'sudo -S' reads one line from stdin; nothing else in the wrapped command
+        reads stdin before it (the PID marker printf and the cwd guard don't).
+        Closing the write side afterwards gives the user's command EOF on stdin,
+        exactly what it got from the old printf pipe."""
+        chan.sendall((self.ssh_client.sudo_password + '\n').encode('utf-8'))
+        chan.shutdown_write()
 
     def _check_sudo_error(self, handle, sudo_pwd_attempted: bool) -> bool:
         """Check for Linux sudo-related errors."""

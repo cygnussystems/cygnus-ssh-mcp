@@ -78,20 +78,17 @@ def test_handle_sudo_passwordless_prefers_bash_when_unconfirmed():
     assert cmd == "sudo -n bash -c whoami"
 
 
-def test_handle_sudo_password_path_falls_back_to_sh_and_uses_portable_pipe():
-    """Regression test: live-verified on FreeBSD that the old `<<<` here-string
-    breaks under a plain POSIX sh login shell ("sh: Syntax error: redirection
-    unexpected") - bash/zsh-only syntax, independent of whether bash exists
-    on the target at all. Fixed with a portable printf | sudo -S pipe."""
+def test_handle_sudo_password_path_falls_back_to_sh_without_bash():
+    """Live-verified on FreeBSD: sudo execs the named shell as its target, so a
+    bash-less host needs 'sh -c'. The old `<<<` here-string also broke under a
+    plain POSIX sh login shell."""
     ops = _make_ops(
         capabilities={'bash': False}, sudo_password="secret",
         sudo_n_exit_code=1, sudo_n_stderr=b"sudo: a password is required"
     )
     cmd, pwd_attempted = ops._handle_sudo("whoami")
     assert pwd_attempted is True
-    assert "<<<" not in cmd
-    assert "bash" not in cmd
-    assert cmd == "printf '%s\\n' secret | sudo -S -p '' sh -c whoami"
+    assert cmd == "sudo -k -S -p '' sh -c whoami"
 
 
 def test_handle_sudo_password_path_prefers_bash_when_present():
@@ -101,5 +98,39 @@ def test_handle_sudo_password_path_prefers_bash_when_present():
     )
     cmd, pwd_attempted = ops._handle_sudo("whoami")
     assert pwd_attempted is True
-    assert "bash -c whoami" in cmd
-    assert "<<<" not in cmd
+    assert cmd == "sudo -k -S -p '' bash -c whoami"
+
+
+def test_handle_sudo_never_puts_the_password_in_the_command():
+    """Until 1.7.0 the command was "printf '%s\\n' <pw> | sudo -S ...": the
+    password sat in the login shell's argv (any user on the host could read it
+    with ps) and in the server's own 'Executing command' log line."""
+    ops = _make_ops(
+        capabilities={'bash': True}, sudo_password="s3cr3t-pw",
+        sudo_n_exit_code=1, sudo_n_stderr=b"sudo: a password is required"
+    )
+    cmd, _ = ops._handle_sudo("cat /etc/shadow")
+    assert "s3cr3t-pw" not in cmd
+
+
+class _RecordingChannel:
+    def __init__(self):
+        self.sent = b""
+        self.write_closed = False
+
+    def sendall(self, data):
+        assert not self.write_closed
+        self.sent += data
+
+    def shutdown_write(self):
+        self.write_closed = True
+
+
+def test_send_sudo_password_writes_one_line_then_closes_stdin():
+    """The password goes to the started command's stdin as one line; stdin is
+    then closed so the user's command sees EOF, as it did behind the old pipe."""
+    ops = _make_ops(sudo_password="s3cr3t-pw")
+    chan = _RecordingChannel()
+    ops._send_sudo_password(chan)
+    assert chan.sent == b"s3cr3t-pw\n"
+    assert chan.write_closed is True

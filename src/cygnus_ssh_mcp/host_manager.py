@@ -54,13 +54,13 @@ class SshHostManager:
             with os.fdopen(fd, 'w') as f:
                 # Create an empty TOML file with a helpful comment
                 f.write("# SSH Host Configurations (TOML format)\n")
-                f.write("# Add your hosts using the [user@hostname] syntax, for example:\n")
+                f.write('# Add your hosts using the ["user@hostname"] syntax (the quotes are required), for example:\n')
                 f.write("#\n")
-                f.write("# [testuser@localhost]\n")
+                f.write('# ["testuser@localhost"]\n')
                 f.write("# password = \"yourpassword\"\n")
                 f.write("# port = 2222\n")
                 f.write("#\n")
-                f.write("# [anotheruser@example.com]\n")
+                f.write('# ["anotheruser@example.com"]\n')
                 f.write("# password = \"anothersecret\"\n")
                 f.write("# port = 22\n")
             self.config_path.chmod(0o600)  # rw-------
@@ -73,15 +73,14 @@ class SshHostManager:
                 data = tomlkit.load(f)
 
             for key, config_details in data.items():
-                # Require either password or keyfile (or both), plus port
+                # Require either password or keyfile (or both); port defaults to 22
                 has_password = 'password' in config_details
                 has_keyfile = 'keyfile' in config_details
 
                 if not isinstance(config_details, dict) or \
-                        not (has_password or has_keyfile) or \
-                        'port' not in config_details:
+                        not (has_password or has_keyfile):
                     logger.warning(f"Skipping malformed configuration for '{key}' in {self.config_path}. "
-                                   "Each host must be a table with ('password' or 'keyfile') and 'port'.")
+                                   "Each host must be a table with 'password' or 'keyfile'.")
                     continue
 
                 try:
@@ -95,7 +94,7 @@ class SshHostManager:
 
                 loaded_hosts[key] = {
                     'password': str(config_details['password']) if has_password else None,
-                    'port': int(config_details['port']),  # Ensure port is an int
+                    'port': int(config_details.get('port', 22)),  # Ensure port is an int
                     'parsed_user': user,
                     'parsed_host': host_address,
                     'sudo_password': str(config_details.get('sudo_password', '')) if 'sudo_password' in config_details else None,

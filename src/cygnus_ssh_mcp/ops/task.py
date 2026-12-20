@@ -15,6 +15,10 @@ from cygnus_ssh_mcp.ps_encode import powershell_encoded_command
 class SshTaskOperations(ABC):
     """Base class for background task management. Platform-specific commands are abstract."""
 
+    # True: launch_task writes the launch script to the create command's stdin
+    # instead of embedding it in the command line (it can hold the sudo password).
+    SCRIPT_VIA_STDIN = False
+
     def __init__(self, ssh_client):
         """
         Args:
@@ -133,6 +137,12 @@ class SshTaskOperations(ABC):
 
             # Create the script
             stdin, stdout, stderr = self.ssh_client._client.exec_command(create_script_cmd, timeout=5)
+            if self.SCRIPT_VIA_STDIN:
+                # The script can hold the sudo password: it goes over stdin, never
+                # in the command line (where ps would show it to every user).
+                stdin.write(script_content.encode('utf-8'))
+                stdin.flush()
+                stdin.channel.shutdown_write()
             exit_status = stdout.channel.recv_exit_status()
             if exit_status != 0:
                 err_msg = f"Failed to create launch script: {stderr.read().decode('utf-8', errors='replace')}"
@@ -421,6 +431,8 @@ class SshTaskOperations(ABC):
 class SshTaskOperations_Linux(SshTaskOperations):
     """Linux implementation using bash scripts and kill signals."""
 
+    SCRIPT_VIA_STDIN = True
+
     def _get_default_log_dir(self) -> str:
         return "/tmp"
 
@@ -532,7 +544,8 @@ fi
 """ + footer
 
         # umask 077: the script can contain the sudo password - never world-readable
-        create_script_cmd = f"umask 077; cat > {script_path} << 'EOFSCRIPT'\n{script_content}\nEOFSCRIPT\nchmod 700 {script_path}"
+        # launch_task writes script_content to this command's stdin (SCRIPT_VIA_STDIN)
+        create_script_cmd = f"umask 077; cat > {script_path} && chmod 700 {script_path}"
         execution_cmd = f"sh {shlex.quote(script_path)}"
         return execution_cmd, script_content, create_script_cmd
 

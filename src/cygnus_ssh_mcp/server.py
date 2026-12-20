@@ -3938,7 +3938,7 @@ def main():
 
     # Re-initialize host manager with config path if provided
     host_manager = SshHostManager(
-        config_path=Path(args.config) if args.config else None
+        config_path=Path(args.config).expanduser() if args.config else None
     )
     _default_host_manager = host_manager
 

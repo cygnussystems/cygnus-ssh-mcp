@@ -9,12 +9,11 @@ passes through unmodified via __getattr__ - the wrapped classes are never
 touched. See planning/2026-07-06-non-standard-ssh-targets-capability-scoping.md
 for the full design history.
 
-Known limitation (deliberately out of scope for this pass): ops/run.py's
-_handle_sudo (bash -c wrapping for use_sudo=True) can't be gated this way,
-since it's only ever called internally by execute_command on the same
-instance - an outer wrapper never sees that call. A bash-less sudo attempt
-will fail with a less-clear error than the gated methods below, rather than
-a clean capability message.
+Not gated here: ops/run.py's _handle_sudo (the shell wrapping for
+use_sudo=True) is only ever called internally by execute_command on the same
+instance, so an outer wrapper never sees that call. It doesn't need a gate:
+it reads the 'bash' capability itself and falls back to 'sh -c' on a
+bash-less host (e.g. FreeBSD).
 """
 from cygnus_ssh_mcp.models import SshError
 
