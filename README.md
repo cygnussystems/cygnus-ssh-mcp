@@ -94,6 +94,26 @@ Ask your MCP-capable agent to:
 
 ---
 
+## Platform Support
+
+cygnus-ssh-mcp works from **any client** (Windows, Linux, macOS) to **any target server**:
+
+<div align="center">
+<img src="https://raw.githubusercontent.com/cygnussystems/cygnus-ssh-mcp/master/assets/ssh_mcp_platforms.png" alt="Platform Support" width="600">
+</div>
+
+| From (Client) | To (Target) | Status |
+|---------------|-------------|--------|
+| Windows | Linux | ✅ Tested |
+| Windows | Windows | ✅ Tested |
+| Linux | Linux | ✅ Tested |
+| Linux | Windows | ✅ Tested |
+| macOS | Any | ✅ Supported |
+
+**Windows targets** require OpenSSH Server installed and running.
+
+---
+
 ## Prerequisites: SSH on Your Target Servers
 
 cygnus-ssh-mcp connects over standard SSH - it doesn't provide SSH itself, so each
@@ -372,26 +392,6 @@ firewall ports, and restart services, all in one request:
 > "Audit PROD's security - check what ports are open, what's actually listening on
 > them, whether the firewall rules match, and flag anything that looks like it
 > shouldn't be exposed to the internet"
-
----
-
-## Platform Support
-
-cygnus-ssh-mcp works from **any client** (Windows, Linux, macOS) to **any target server**:
-
-<div align="center">
-<img src="https://raw.githubusercontent.com/cygnussystems/cygnus-ssh-mcp/master/assets/ssh_mcp_platforms.png" alt="Platform Support" width="600">
-</div>
-
-| From (Client) | To (Target) | Status |
-|---------------|-------------|--------|
-| Windows | Linux | ✅ Tested |
-| Windows | Windows | ✅ Tested |
-| Linux | Linux | ✅ Tested |
-| Linux | Windows | ✅ Tested |
-| macOS | Any | ✅ Supported |
-
-**Windows targets** require OpenSSH Server installed and running.
 
 ---
 
