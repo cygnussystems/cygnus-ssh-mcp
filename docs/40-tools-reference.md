@@ -16,6 +16,24 @@ All tools follow a consistent naming pattern: `ssh_{category}_{action}`
 | `ssh_dir_*` | Directory operations |
 | `ssh_archive_*` | Archive operations |
 
+Plus `list_tools`, which returns every tool's name and description.
+
+## Behaviour Shared by All Tools
+
+- **One connection at a time.** Tools act on the host you last connected to with
+  `ssh_conn_connect`. Every tool that changes something includes in its response
+  which host it ran on.
+- **No call blocks for long.** A tool that isn't finished after the wait cap (50s by
+  default) returns `{"status": "in_progress", "handle_id": ...}` and keeps working.
+  Poll it with `ssh_cmd_check_status(handle_id=...)`, which returns `running`, then
+  `completed` with the tool's normal `result`, or `failed` with an `error`. See
+  [Long-Running Tools](50-command-execution.md#long-running-tools-archives-transfers-searches).
+- **One operation at a time.** While one is running, starting another returns a
+  `busy` error naming the running handle. Status tools always answer.
+- **A lost connection is reported as such.** The failing call returns a
+  `CONNECTION_LOST` error naming the host; reconnect with `ssh_conn_connect`, and
+  check whether a change took effect before repeating it.
+
 ---
 
 ## Tool Annotations
@@ -89,6 +107,8 @@ Add a host configuration. Fails if the host already exists. Requires either
 | `description` | str | No | None | Human-readable description |
 | `keyfile` | str | No | None | Path to SSH private key (required unless `password` is given) |
 | `key_passphrase` | str | No | None | Passphrase for an encrypted key |
+| `host_key_policy` | str | No | None | Host-key checking: `accept-new` (default), `strict` or `off` - see [Host Key Verification](30-host-configuration.md#host-key-verification) |
+| `host_key_fingerprint` | str | No | None | Pinned host key, `SHA256:...` as printed by `ssh-keygen -lf`; a different key is refused |
 
 **Returns:** Operation status dictionary
 
@@ -154,7 +174,7 @@ way to see what's configured; never read the host config TOML file directly.
 |-----------|------|----------|---------|-------------|
 | (none) | - | - | - | - |
 
-**Returns:** `{'hosts': [{'key', 'alias'?, 'description'?}, ...], 'config_path'}`
+**Returns:** `{'hosts': [{'key', 'alias'?, 'description'?, 'host_key_policy'?, 'host_key_fingerprint'?}, ...], 'config_path'}`
 
 ---
 
@@ -175,6 +195,8 @@ explicitly resupply.
 | `description` | str | No | None | New description. Omit to keep unchanged, `""` to clear |
 | `keyfile` | str | No | None | New SSH key path. Omit to keep unchanged, `""` to clear |
 | `key_passphrase` | str | No | None | New key passphrase. Omit to keep unchanged, `""` to clear |
+| `host_key_policy` | str | No | None | New host-key policy: `accept-new`, `strict` or `off`; `""` to clear - see [Host Key Verification](30-host-configuration.md#host-key-verification) |
+| `host_key_fingerprint` | str | No | None | New pinned host key, `SHA256:...` as printed by `ssh-keygen -lf`; `""` removes the pin |
 
 **Returns:** Operation status dictionary, including `updated_fields` (list of fields
 actually changed)
@@ -297,8 +319,9 @@ Get command execution history.
 | `output_lines` | int | No | 3 | Lines per output snippet |
 | `reverse` | bool | No | False | Reverse chronological order |
 | `pattern` | str | No | None | Filter by command pattern |
+| `include_internal` | bool | No | True | Include the commands other tools ran internally (e.g. the steps of a sudo file write, the OS probe at connect). `False` shows only commands run with `ssh_cmd_run`/`ssh_task_launch` |
 
-**Returns:** List of command history entries, each with `handle_id` (also as `id`)
+**Returns:** List of command history entries, each with `handle_id` (also as `id`) and `origin` (`user`, an internal origin, or `operation` for a handed-off tool call)
 
 ---
 
@@ -370,7 +393,9 @@ Get file or directory metadata.
 | Parameter | Type | Required | Default | Description |
 |-----------|------|----------|---------|-------------|
 | `path` | str | Yes | - | Path to file/directory |
-| `use_sudo` | bool | No | False | Use sudo |
+
+There is no `use_sudo` here (the check goes over SFTP as the login user). For a path
+only root can see, use `ssh_cmd_run` with `use_sudo=True` and `stat`/`ls -l`.
 
 **Returns:** Dictionary with `exists`, `type`, size, permissions, ownership, timestamps.
 `exists: false` only for a real "not found". If the check itself fails (permission denied,
@@ -436,6 +461,7 @@ Copy a file on the remote system.
 |-----------|------|----------|---------|-------------|
 | `source_path` | str | Yes | - | Source file path |
 | `destination_path` | str | Yes | - | Destination path |
+| `append_timestamp` | bool | No | False | Insert a timestamp before the destination's extension (`/etc/hosts.bak` becomes `/etc/hosts.20260704T153045.bak`) - handy for backups before an edit |
 | `use_sudo` | bool | No | False | Use sudo |
 
 **Returns:** Dictionary with `success`, `source`, `destination`
@@ -651,7 +677,8 @@ Calculate directory size.
 | Parameter | Type | Required | Default | Description |
 |-----------|------|----------|---------|-------------|
 | `path` | str | Yes | - | Directory path |
-| `use_sudo` | bool | No | False | Use sudo |
+
+Sums the regular files the login user can read (no `use_sudo`).
 
 **Returns:** Dictionary with size in bytes and human-readable format
 
@@ -745,11 +772,17 @@ Many tools support the `use_sudo` parameter for privileged operations:
 - Process management for other users' processes
 - Directory operations in system locations
 
-The sudo password is taken from the host configuration.
+Passwordless sudo is tried first. Otherwise the sudo password is taken from the host
+configuration and sent to `sudo` over the SSH channel's input - never on the command
+line. On Windows `use_sudo` is ignored; connect as an administrator instead.
+
+Tools without `use_sudo`: `ssh_file_read`, `ssh_file_stat`, `ssh_dir_list_files_basic`
+and `ssh_dir_calc_size`.
 
 ### Timeouts
-- `io_timeout`: Maximum time to wait for I/O activity
-- `runtime_timeout`: Maximum total execution time
+- `io_timeout`: Maximum silence before the call returns (the command keeps running)
+- `wait_timeout`: Maximum elapsed time before the call returns (the command keeps running)
+- `runtime_timeout`: Maximum total execution time - the only one that kills the command
 - `wait_seconds`: Time to wait before checking/killing
 
 ### dry_run
@@ -766,8 +799,12 @@ Common status values returned by tools:
 | `success` | Operation completed successfully |
 | `error` | General error occurred |
 | `command_failed` | Command exited with non-zero code |
-| `io_timeout` | No output activity within timeout |
+| `io_timeout` | No output within `io_timeout`; the command is still running |
+| `wait_timeout` | `wait_timeout` (or the 50s wait cap) elapsed; the command is still running |
+| `in_progress` | A tool other than `ssh_cmd_run` is still working; poll its `handle_id` |
+| `cwd_not_found` | `ssh_cmd_run`'s `cwd` doesn't exist; nothing was run |
+| `sudo_required` | sudo needs a password and none is configured |
 | `runtime_timeout` | Total runtime exceeded limit |
-| `busy` | Another command is running |
+| `busy` | Another command or operation is running |
 | `killed` | Process was terminated |
 | `already_exited` | Process already finished |

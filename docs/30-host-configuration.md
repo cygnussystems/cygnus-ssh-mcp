@@ -30,7 +30,7 @@ package, or reinstalling it can never wipe out hosts you've already configured.
 The TOML file uses section names in `user@hostname` format:
 
 ```toml
-[user@hostname]
+["user@hostname"]
 password = "plaintext_password"    # Password authentication
 keyfile = "~/.ssh/id_rsa"          # Key-based authentication (alternative to password)
 key_passphrase = "passphrase"      # Passphrase for encrypted keys (optional)
@@ -42,7 +42,9 @@ host_key_policy = "accept-new"     # Host-key checking: accept-new | strict | of
 host_key_fingerprint = "SHA256:..." # Pin the host's key (optional)
 ```
 
-**Note:** At least one of `password` or `keyfile` must be provided.
+**Note:** At least one of `password` or `keyfile` must be provided. A section name
+that contains a dot (any hostname or IP address) must be quoted:
+`["admin@server.example.com"]`. `ssh_conn_add_host` writes it that way for you.
 
 ## Authentication Methods
 
@@ -50,7 +52,7 @@ host_key_fingerprint = "SHA256:..." # Pin the host's key (optional)
 Traditional password-based login:
 
 ```toml
-[admin@server.example.com]
+["admin@server.example.com"]
 password = "mypassword"
 port = 22
 ```
@@ -59,7 +61,7 @@ port = 22
 Using an SSH private key (recommended):
 
 ```toml
-[deploy@server.example.com]
+["deploy@server.example.com"]
 keyfile = "~/.ssh/id_ed25519"
 port = 22
 ```
@@ -68,7 +70,7 @@ port = 22
 For encrypted private keys:
 
 ```toml
-[admin@secure.example.com]
+["admin@secure.example.com"]
 keyfile = "~/.ssh/id_rsa"
 key_passphrase = "my_key_passphrase"
 port = 22
@@ -78,7 +80,7 @@ port = 22
 Key authentication is attempted first, with password as fallback:
 
 ```toml
-[ops@server.example.com]
+["ops@server.example.com"]
 keyfile = "~/.ssh/id_rsa"
 password = "fallback_password"
 port = 22
@@ -91,8 +93,8 @@ port = 22
 | `password` | No* | - | SSH password for authentication |
 | `keyfile` | No* | - | Path to SSH private key file |
 | `key_passphrase` | No | - | Passphrase for encrypted SSH keys |
-| `port` | No | 22 | SSH port number |
-| `sudo_password` | No | Same as `password` | Password for sudo operations |
+| `port` | No | 22 | SSH port number. Optional since 1.7.0 - earlier versions skipped a host without it |
+| `sudo_password` | No | Same as `password` | Password for sudo operations. The fallback to `password` is deprecated; 2.0 will make it opt-in, so set this explicitly |
 | `alias` | No | - | Short name for quick connection |
 | `description` | No | - | Human-readable server description |
 | `host_key_policy` | No | `accept-new` | How the host's SSH key is verified - see [Host Key Verification](#host-key-verification) |
@@ -104,14 +106,14 @@ port = 22
 
 ```toml
 # Development server (password auth)
-[developer@dev.example.com]
+["developer@dev.example.com"]
 password = "devpass123"
 port = 22
 alias = "dev"
 description = "Development environment"
 
 # Production server (key auth with sudo password)
-[admin@prod.example.com]
+["admin@prod.example.com"]
 keyfile = "~/.ssh/prod_key"
 sudo_password = "sudoPassword"
 port = 2222
@@ -119,14 +121,14 @@ alias = "prod"
 description = "Production web server"
 
 # Staging server (key with passphrase)
-[deploy@staging.example.com]
+["deploy@staging.example.com"]
 keyfile = "~/.ssh/staging_ed25519"
 key_passphrase = "staging_passphrase"
 alias = "staging"
 description = "Staging environment for testing"
 
 # CI/CD deployment (key auth, passwordless sudo on server)
-[deploy@ci.example.com]
+["deploy@ci.example.com"]
 keyfile = "~/.ssh/ci_deploy_key"
 port = 22
 alias = "ci"
@@ -159,28 +161,25 @@ Use `ssh_host_list()` to view all configured hosts:
 
 ```json
 {
-  "hosts": {
-    "developer@dev.example.com": {
-      "port": 22,
-      "has_password": true,
-      "has_keyfile": false,
-      "has_sudo_password": false,
+  "hosts": [
+    {
+      "key": "developer@dev.example.com",
       "alias": "dev",
       "description": "Development environment"
     },
-    "admin@prod.example.com": {
-      "port": 2222,
-      "has_password": false,
-      "has_keyfile": true,
-      "has_sudo_password": true,
+    {
+      "key": "admin@prod.example.com",
       "alias": "prod",
-      "description": "Production web server"
+      "description": "Production web server",
+      "host_key_policy": "strict"
     }
-  },
-  "count": 2,
+  ],
   "config_path": "/home/user/.mcp_ssh_hosts.toml"
 }
 ```
+
+Only the key, alias, description and host-key settings are returned - never a
+password, sudo password, key passphrase, or even whether one is set.
 
 ## Adding Hosts at Runtime
 
@@ -223,7 +222,11 @@ ssh_conn_add_host(
 )
 ```
 
-This saves the host to the configuration file for future use.
+This saves the host to the configuration file for future use. `host_key_policy` and
+`host_key_fingerprint` can be passed too - see [Host Key Verification](#host-key-verification).
+
+A password passed to `ssh_conn_add_host` or `ssh_host_update` goes through the AI
+model. If you'd rather it didn't, add the host to the file yourself.
 
 ## Removing Hosts
 
@@ -285,16 +288,21 @@ When using key-based authentication without a password, sudo operations require 
 2. **Passwordless sudo**: Configure the server for passwordless sudo (NOPASSWD in sudoers)
 
 If neither is available, sudo operations will fail at runtime with a clear error message.
+`ssh_conn_verify_sudo` tells you which of the two works on the connected host.
+
+Passwordless sudo is always tried first. When a password is needed, it is sent to
+`sudo` over the SSH channel's input - it is never part of the command line, so it
+doesn't show up in the host's process list or in the server's log.
 
 ```toml
 # Key auth with explicit sudo password
-[admin@server.example.com]
+["admin@server.example.com"]
 keyfile = "~/.ssh/id_rsa"
 sudo_password = "sudo_password_here"
 port = 22
 
 # Key auth with passwordless sudo configured on server
-[deploy@server.example.com]
+["deploy@server.example.com"]
 keyfile = "~/.ssh/deploy_key"
 port = 22
 # No sudo_password needed if server has NOPASSWD configured
@@ -375,7 +383,7 @@ one host it actually needed.
 1. **Prefer SSH keys** over passwords for authentication
 2. **Use passphrases** on SSH keys for additional security
 3. **Never commit** the config file to version control
-4. **Add to .gitignore**: `mcp_ssh_hosts.toml` and `*.toml`
+4. **Add to .gitignore**: `mcp_ssh_hosts.toml` and `.mcp_ssh_hosts.toml`
 5. **Use unique credentials** per host when possible
 6. **Restrict key permissions**: `chmod 600 ~/.ssh/id_rsa`
 
@@ -392,11 +400,15 @@ mcp_ssh_hosts.toml
 
 ```bash
 # Use custom config location
-python mcp_ssh_server.py --config /path/to/custom_hosts.toml
+cygnus-ssh-mcp --config /path/to/custom_hosts.toml
 
 # Default locations are checked automatically
-python mcp_ssh_server.py
+cygnus-ssh-mcp
 ```
+
+The host file is the only way to tell the server about a host - there are no
+`--host`/`--password` command-line options, so credentials never appear in your MCP
+client's configuration or in a process list.
 
 ## Reloading Configuration
 

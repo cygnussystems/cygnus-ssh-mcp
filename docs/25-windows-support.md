@@ -106,6 +106,12 @@ Windows uses `\r\n` (CRLF) line endings. The tools handle this automatically:
 - File writes preserve the content as-is
 - File reads may include `\r\n` in output
 
+### Working Directory
+
+`ssh_cmd_run`'s `cwd` parameter is not available on Windows (the call fails with a
+clear error). Use absolute paths, or put the directory change in the command itself:
+`cd /d C:\app && build.cmd`.
+
 ### Temp Directory
 
 | Platform | Default Temp Path |
@@ -273,9 +279,9 @@ If below 5.0, install [WMF 5.1](https://www.microsoft.com/en-us/download/details
 
 ### Commands Not Found
 
-Ensure PowerShell is the default shell for SSH. Check `C:\ProgramData\ssh\sshd_config`:
+The SSH server's `DefaultShell` setting doesn't matter: `ssh_cmd_run` always runs your
+command with `cmd.exe` semantics. If a command isn't found:
 
-```
-# Should NOT have this line, or it should point to PowerShell:
-# Subsystem powershell C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe
-```
+- A PowerShell cmdlet (`Get-Process`, ...) must be run as `powershell -Command "..."`.
+- The SSH session's `PATH` is the one the `sshd` service started with. After installing
+  software, restart the service (`Restart-Service sshd`) or use the program's full path.

@@ -16,6 +16,14 @@ and nothing the server depends on should carry a known vulnerability.
   `host_key_fingerprint` (pin a `SHA256:...` key). `~/.ssh/known_hosts` is read but
   never written. A refusal names both fingerprints and how to fix it.
   `MCP_SSH_HOST_KEY_POLICY` and `MCP_SSH_KNOWN_HOSTS` change the defaults.
+- **The sudo password no longer appears on a command line.** A `use_sudo` command
+  used to be run as `printf '<password>' | sudo -S ...`, so while it ran, any user on
+  the host could read the password from the process list, and the server wrote it to
+  its own log (which Claude Desktop saves to a file). The password is now written to
+  `sudo`'s input over the SSH channel instead. The launcher script of a sudo
+  `ssh_task_launch` is sent the same way. If you used a sudo password with an earlier
+  version on a host shared with other users, or kept old server logs, change that
+  password and delete the logs.
 - **Archive extraction stays inside its destination.** `ssh_dir_transfer` downloads
   unpack a remote archive on the local machine; a crafted archive (`../` paths,
   absolute paths, links pointing outside) could write anywhere the server's user
@@ -45,8 +53,19 @@ and nothing the server depends on should carry a known vulnerability.
 - **Python 3.10.** The package declares `requires-python >=3.10`, but since
   1.1.0 it has failed at import there (`datetime.UTC` and `typing.Self` are 3.11+). It
   now imports and passes its unit tests on 3.10, which CI checks.
+- A host entry without `port` now uses 22. It used to be skipped without the host
+  tools saying why, although the docs called `port` optional.
+- `--config ~/hosts.toml` works when the client passes the argument without a shell
+  (as MCP clients do): `~` is expanded by the server.
 - The `Documentation` link on PyPI pointed at a branch that doesn't exist; it now goes
   to the docs site. The docs listed a `LOG_LEVEL` variable the server never read.
+- **Docs reviewed against the code.** The host-file examples in the docs used
+  unquoted section names (`[user@host]`), which is not valid TOML and made the whole
+  file fail to load; they are quoted now, as is the template in a newly created
+  hosts file. The tools reference gained the missing parameters and the rules shared
+  by all tools (hand-off, one operation at a time, lost connections); the logging
+  page now describes what the server really does; the command guide explains that
+  each command is a fresh process and how `cwd` works.
 
 ### Deprecated
 

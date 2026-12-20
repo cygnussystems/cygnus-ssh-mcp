@@ -6,9 +6,9 @@ The SSH MCP Server uses two types of identifiers for tracking processes:
 
 ### Handle ID
 - **Purpose**: Tool-level command tracking
-- **Scope**: Per-connection, sequential
+- **Scope**: Per-connection, sequential (starting at 1; a handed-off tool operation gets an ID above 1,000,000)
 - **Lifetime**: Valid until connection drops
-- **Used by**: `ssh_cmd_*` tools
+- **Used by**: `ssh_cmd_*` tools (and any tool that answered `in_progress`)
 
 **Characteristics:**
 - Unique per command execution
@@ -56,14 +56,14 @@ The SSH MCP Server uses two types of identifiers for tracking processes:
 │                                                              │
 │   ┌────────────────────────────────────────────────────┐    │
 │   │              Execution Lock (Busy Lock)             │    │
-│   │         Only one command runs at a time            │    │
+│   │   Only one call waits in the foreground at a time  │    │
 │   └────────────────────────────────────────────────────┘    │
 └─────────────────────────────────────────────────────────────┘
                               │
                               │ SSH Channel
                               ▼
 ┌─────────────────────────────────────────────────────────────┐
-│                     Remote Linux Host                        │
+│                        Remote Host                           │
 │                                                              │
 │   Process Table:                                            │
 │   PID 5001 → /bin/bash (exited)                            │
@@ -90,8 +90,10 @@ ssh_cmd_run("command3")  # Handle-ID: 1003, PID: 5003
 ```
 
 - New Handle-ID **and** PID for each command
-- Commands execute sequentially
-- BusyError prevents overlap
+- Each call is a fresh shell: no working directory or environment carries over
+  (see [Command Execution](50-command-execution.md#each-command-is-a-fresh-process))
+- A second call while the first is still waiting returns `busy`; a command that was
+  handed off (`io_timeout`/`wait_timeout`) keeps running and doesn't block the next
 
 ### Pipeline Execution
 ```bash
@@ -106,7 +108,7 @@ ssh_cmd_run("command1 | command2 | command3")  # Handle-ID: 1004, PID: 5004
 
 - Single Handle-ID/PID for entire pipeline
 - All commands share same execution context
-- Output captured as combined stream
+- stdout and stderr are captured separately (`output` and `stderr`)
 
 ### Background Execution
 ```bash
@@ -159,12 +161,17 @@ result = ssh_task_kill(
 
 | Aspect | ssh_cmd_run | ssh_task_launch |
 |--------|-------------|-----------------|
-| Blocking | Yes | No |
-| Output capture | Memory buffer | Log files |
-| Identifier | Handle-ID | PID only |
-| History tracking | Yes | No |
+| Blocking | Up to the wait cap (50s), then hands off | No |
+| Output capture | Memory buffer (2 MB per stream) | Log files on the host |
+| Identifier | Handle-ID (and PID) | PID only |
+| History tracking | Yes | Yes (the launch) |
 | Timeout support | Yes | No |
+| Survives a disconnect | The process may, but its handle and output are lost | Yes |
 | Long-running | Limited | Ideal |
+
+The default log is `/tmp/task-<pid>.log` on Linux/macOS (stderr in the same file) and
+`C:\Windows\Temp\task-<pid>.log` on Windows (stderr in `task-<pid>_err.log`). Read
+it with `ssh_file_read` or `tail` via `ssh_cmd_run`.
 
 ---
 
@@ -173,8 +180,10 @@ result = ssh_task_kill(
 **Scenario:** Network disconnect during command execution
 
 **What happens:**
+- The failing call returns a `CONNECTION_LOST` error naming the host
 - Handle-ID invalidated (connection-specific)
-- PID continues running on remote OS
+- The process may keep running on the remote OS, or be ended by the SSH server when
+  the session closes - check before assuming either
 - Output buffer lost
 
 **Recovery:**
@@ -184,20 +193,18 @@ result = ssh_task_kill(
    ssh_conn_connect(host_name="myserver")
    ```
 
-2. **Check last known commands:**
-   ```
-   ssh_cmd_history(limit=5)
-   ```
-
-3. **If process still running, kill by PID:**
-   ```
-   ssh_task_kill(pid=5001, use_sudo=True)
-   ```
-
-4. **Or check remotely:**
+2. **Check whether the process is still there:**
    ```
    ssh_cmd_run("ps aux | grep process_name")
    ```
+
+3. **If it is still running and you want it gone, kill it by PID:**
+   ```
+   ssh_task_kill(pid=5001)
+   ```
+
+The command history belongs to the connection, so it starts empty after a reconnect.
+For work that must survive a dropped connection, use `ssh_task_launch` from the start.
 
 ---
 
@@ -215,7 +222,7 @@ A: By the remote OS kernel, completely independent of Handle-IDs. The MCP server
 
 **Q: What's the maximum Handle-ID value?**
 
-A: Depends on connection duration - sequential integers per session. Resets on reconnection.
+A: There isn't one that matters - sequential integers per connection, starting again at 1 after a reconnect.
 
 **Q: How to track processes across connections?**
 
@@ -223,7 +230,7 @@ A: Use PID with `ssh_task_status(pid=...)`. PIDs persist on the remote system re
 
 **Q: What happens to background tasks if I disconnect?**
 
-A: They continue running. The server launched them with `nohup` or equivalent, so they're immune to hangups.
+A: They continue running. They are launched with `nohup` on Linux/macOS and through WMI on Windows, so they don't depend on the SSH session.
 
 ---
 

@@ -20,14 +20,14 @@ highlights, and the full tool list, see the
 - **[Platform Compatibility](20-platform-compatibility.md)** — what's supported where
 - **[macOS Compatibility](MACOS_COMPATIBILITY.md)** — macOS-specific notes
 - **[Windows Support](25-windows-support.md)** — OpenSSH setup, PowerShell quirks, troubleshooting
-- **[Alternate Platforms (flex)](26-alternate-platforms.md)** — routers, NAS, BSD, and other non-standard SSH targets (work in progress)
+- **[Alternate Platforms (flex)](26-alternate-platforms.md)** — FreeBSD, Alpine, OpenWrt, Synology and other non-standard SSH targets
 
 ## Using the Tools
 
 - **[Tools Reference](40-tools-reference.md)** — every tool, grouped by category
-- **[Command Execution](50-command-execution.md)** — `ssh_cmd_*` timeout semantics in depth
+- **[Command Execution](50-command-execution.md)** — how commands run, timeouts, long operations, sudo
 - **[Process Management](60-process-management.md)** — background tasks, killing processes
-- **[Logging](70-logging.md)** — server-side logging configuration
+- **[Logging](70-logging.md)** — where the server's log goes and what's in it
 - **[Claude Desktop Setup](80-claude-desktop.md)** — configuration reference and troubleshooting
 
 ## Links

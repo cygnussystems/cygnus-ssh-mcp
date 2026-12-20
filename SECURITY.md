@@ -40,6 +40,16 @@ Know what that means before you configure it:
   stored secret, but a password the agent passes *to* `ssh_conn_add_host` or
   `ssh_host_update` passes through the model. Prefer SSH keys, and prefer adding
   hosts to the file yourself.
+- **How the sudo password travels.** It is written to `sudo`'s input over the
+  encrypted SSH channel. It is not part of the command line, so other users on the
+  host can't read it from the process list, and it isn't in the server's log.
+  Versions before 1.7.0 put it in the command line: on a host shared with users you
+  don't trust, or if old server logs were kept (Claude Desktop saves them to
+  `mcp-server-<name>.log`), treat a sudo password used with those versions as
+  exposed - change it and delete the old logs. A background task started with
+  `use_sudo` keeps the password in a launcher script (mode `0700`, in `/tmp`, removed
+  as soon as the task has started) and in that launcher's environment, both readable
+  only by the login user and root.
 - **Sudo password fallback.** If a host has a `password` but no `sudo_password`, the
   login password is also used for sudo. Set `sudo_password` explicitly, or use a key
   and passwordless sudo scoped to what's needed. (2.0 will make the fallback opt-in.)
@@ -53,9 +63,10 @@ Know what that means before you configure it:
   permissions of the user running the server. Archive extraction refuses members that
   would land outside the destination directory.
 - **Command history and output** are kept in memory for the session
-  (`ssh_cmd_history`, `ssh_cmd_output`) and are visible to the agent. Don't put
-  secrets on command lines; use files the agent doesn't read, or environment set up
-  on the host.
+  (`ssh_cmd_history`, `ssh_cmd_output`) and are visible to the agent. Every command
+  is also written to the server's log (standard error, which Claude Desktop saves to
+  a file). Don't put secrets on command lines; use files the agent doesn't read, or
+  environment set up on the host.
 
 ## Recommended setup
 

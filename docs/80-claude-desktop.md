@@ -2,7 +2,7 @@
 
 ## Overview
 
-This guide explains how to configure the SSH MCP Server for use with Claude Desktop, enabling Claude to manage remote Linux servers via SSH.
+This guide explains how to configure the SSH MCP Server for use with Claude Desktop, enabling Claude to manage remote Linux, macOS and Windows servers via SSH.
 
 ## Configuration File Location
 
@@ -18,10 +18,14 @@ Claude Desktop stores MCP server configurations in:
 ~/Library/Application Support/Claude/claude_desktop_config.json
 ```
 
-**Linux:**
+**Linux** (unofficial builds):
 ```
 ~/.config/Claude/claude_desktop_config.json
 ```
+
+Other MCP clients (Claude Code, Cursor, VS Code, ...) take the same `command` and
+`args`; see the [README](https://github.com/cygnussystems/cygnus-ssh-mcp#2-add-to-your-mcp-client)
+for each client's file and format.
 
 ---
 
@@ -70,9 +74,9 @@ Run directly without installing:
   "mcpServers": {
     "ssh": {
       "command": "cygnus-ssh-mcp",
-      "args": ["--config", "~/.mcp_ssh_hosts.toml"],
+      "args": ["--config", "/home/you/.mcp_ssh_hosts.toml", "--max-wait", "45"],
       "env": {
-        "LOG_LEVEL": "INFO"
+        "MCP_SSH_HOST_KEY_POLICY": "strict"
       }
     }
   }
@@ -101,7 +105,6 @@ Run directly without installing:
 | `MCP_SSH_MAX_OUTPUT` / `MCP_SSH_INLINE_OUTPUT` / `MCP_SSH_OUTPUT_MEMORY` | Same as `--max-output` / `--inline-output` / `--output-memory` |
 | `MCP_SSH_HOST_KEY_POLICY` | Default host-key policy for hosts that don't set one: `accept-new` (default), `strict` or `off` - see [Host Key Verification](30-host-configuration.md#host-key-verification) |
 | `MCP_SSH_KNOWN_HOSTS` | Path of the server's own known-hosts file (default `~/.mcp_ssh_known_hosts`) |
-| `PYTHONUNBUFFERED` | Set to "1" for immediate output |
 
 ---
 
@@ -112,7 +115,7 @@ server creates this file automatically on first run if it doesn't exist yet:
 
 ```toml
 # Production server
-[admin@prod.example.com]
+["admin@prod.example.com"]
 password = "secretPassword"
 port = 22
 sudo_password = "sudoPass"
@@ -120,7 +123,7 @@ alias = "prod"
 description = "Production web server"
 
 # Development server
-[dev@dev.example.com]
+["dev@dev.example.com"]
 password = "devPassword"
 alias = "dev"
 description = "Development environment"
@@ -182,28 +185,32 @@ Connected to prod.example.com. Here's the system information:
      }
    }
    ```
-3. **Test manually** - Run the command in a terminal:
+3. **Test manually** - Run the same command in a terminal. It should print a few
+   log lines and then wait (stop it with Ctrl+C); an error here is the reason it
+   doesn't start in Claude Desktop:
    ```bash
-   /path/to/.venv/bin/python /path/to/mcp_ssh_server.py --config /path/to/hosts.toml
+   cygnus-ssh-mcp --config /path/to/hosts.toml
    ```
-4. **Check logs** - Look for errors in Claude Desktop logs
+4. **Check logs** - Claude Desktop saves the server's log to
+   `mcp-server-ssh.log` - see [Logging](70-logging.md) for where
 
 ### Tools Not Appearing
 
 1. **Restart Claude Desktop** after config changes
 2. **Validate JSON** - Use a JSON validator on your config
-3. **Check server output** - The server should list available tools on startup
+3. **Check the server's log** - see [Logging](70-logging.md); a traceback at the start means the server crashed
 
 ### Connection Failures
 
-1. **Verify host config** - Check `mcp_ssh_hosts.toml` syntax (list configured hosts with `ssh_host_list` rather than reading the file directly - see [Host Configuration](30-host-configuration.md))
+1. **Verify host config** - Check `mcp_ssh_hosts.toml` syntax; section names need quotes: `["user@host"]` (list configured hosts with `ssh_host_list` rather than letting the agent read the file - see [Host Configuration](30-host-configuration.md))
 2. **Test SSH manually** - `ssh user@host` should work
 3. **Check firewall** - Ensure SSH port is accessible
 4. **Verify credentials** - Password may have changed
+5. **Host key refused** - the host's SSH key isn't the one recorded earlier; see [Host Key Verification](30-host-configuration.md#host-key-verification) before overriding it
 
 ### Permission Errors
 
-1. **sudo operations failing** - Verify `sudo_password` in config
+1. **sudo operations failing** - Ask Claude to run `ssh_conn_verify_sudo`; set `sudo_password` with `ssh_host_update` or in the file
 2. **File access denied** - May need `use_sudo=True`
 3. **Host config not found** - Check file path and permissions
 
@@ -211,11 +218,14 @@ Connected to prod.example.com. Here's the system information:
 
 ## Security Recommendations
 
-1. **Secure host config file** - chmod 600
-2. **Use separate sudo password** - Don't reuse SSH password
-3. **Limit server access** - Only configure necessary hosts
-4. **Review commands** - Be cautious with destructive operations
-5. **Network security** - Use VPN for remote servers
+Read the [security model](https://github.com/cygnussystems/cygnus-ssh-mcp/blob/master/SECURITY.md) first. In short:
+
+1. **Least privilege** - connect as a dedicated non-root user, with scoped sudo or none
+2. **Keep approval prompts on** - for commands and anything destructive; the tools carry annotations so the client can tell reading from changing
+3. **Secure host config file** - chmod 600 (the server sets this itself)
+4. **Prefer SSH keys** - and set `sudo_password` explicitly rather than relying on the login password
+5. **Limit server access** - Only configure necessary hosts
+6. **Leave host-key checking on** - the default, or `strict` for important hosts
 
 ---
 
@@ -258,15 +268,15 @@ You can configure multiple SSH MCP server instances for different environments:
 {
   "mcpServers": {
     "ssh-prod": {
-      "command": "python",
-      "args": ["mcp_ssh_server.py", "--config", "prod_hosts.toml"]
+      "command": "cygnus-ssh-mcp",
+      "args": ["--config", "/path/to/prod_hosts.toml"]
     },
     "ssh-dev": {
-      "command": "python",
-      "args": ["mcp_ssh_server.py", "--config", "dev_hosts.toml"]
+      "command": "cygnus-ssh-mcp",
+      "args": ["--config", "/path/to/dev_hosts.toml"]
     }
   }
 }
 ```
 
-Or use a single server with all hosts in one config file and use aliases to distinguish them.
+Each instance holds its own connection, so this is also how to work on two hosts at once. Or use a single server with all hosts in one config file and use aliases to distinguish them - or switch host files within a session with `ssh_host_use_config`.

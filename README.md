@@ -224,8 +224,9 @@ port = 22
 alias = "win-prod"
 ```
 
-**Required fields:** `port` + (`password` OR `keyfile`)
-**Optional fields:** `alias`, `description`, `sudo_password`, `key_passphrase`
+**Required:** `password` or `keyfile`. The section name must be quoted: `["user@host"]`.
+**Optional:** `port` (default 22), `alias`, `description`, `sudo_password`,
+`key_passphrase`, `host_key_policy`, `host_key_fingerprint`
 
 `sudo_password` is optional if your account uses password auth - when omitted, the
 regular `password` is reused for `use_sudo` operations too. It's only required if
@@ -543,7 +544,7 @@ ssh_task_kill(pid=12345, force=True)
 
 ### Comprehensive Sudo Support
 
-Every tool supports `use_sudo`. Password is handled automatically.
+The file, directory, archive, command and task tools take `use_sudo`. Passwordless sudo is tried first; otherwise the configured password is sent to `sudo` over the SSH channel's input - never on the command line, so it doesn't show up in the host's process list or in the server's log.
 
 ```python
 ssh_file_write(file_path="/etc/app/config.yaml", content="...", use_sudo=True)

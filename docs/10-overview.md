@@ -2,20 +2,23 @@
 
 ## What is This?
 
-The SSH MCP Server is a Model Context Protocol (MCP) server that provides SSH-based remote server management capabilities. It enables AI assistants like Claude to securely connect to and manage remote Linux servers through a comprehensive set of tools.
+The SSH MCP Server is a Model Context Protocol (MCP) server that provides SSH-based remote server management capabilities. It enables AI assistants like Claude to connect to and manage remote Linux, macOS and Windows servers (plus BSD, BusyBox and NAS devices, with some limits) through 46 tools. Read the [security model](https://github.com/cygnussystems/cygnus-ssh-mcp/blob/master/SECURITY.md) before connecting it to anything important.
 
 ## Key Capabilities
 
 ### Connection Management
 - Connect to remote hosts using password or key-based authentication
+- Host keys are verified: trust on first connect, refuse a changed key (`strict` mode and key pinning available)
 - Store and manage host configurations with aliases for easy reference
 - Update fields on an existing host in place, or switch to an alternate host
   config file for the session (e.g. separate host lists per project)
 - Support for sudo operations with password handling
-- Connection status monitoring and reconnection
+- Connection status monitoring; a lost connection is detected and reported clearly
+- One active connection at a time
 
 ### Command Execution
-- Execute commands with configurable I/O and runtime timeouts
+- Execute commands with three timeouts: silence (`io_timeout`), elapsed (`wait_timeout`) and a hard cap that kills (`runtime_timeout`)
+- No call blocks longer than 50 seconds: a longer command or operation hands back a `handle_id` to poll
 - Background task management for long-running operations
 - Command history tracking with output retrieval
 - Process monitoring and termination
@@ -25,7 +28,7 @@ The SSH MCP Server is a Model Context Protocol (MCP) server that provides SSH-ba
 - Pattern-based line searching and replacement
 - Block replacement for multi-line edits
 - File copy, move, and delete operations
-- All file operations support sudo elevation
+- Most file operations support sudo elevation (edits keep the file's owner and mode)
 
 ### Directory Operations
 - Create, list, and remove directories
@@ -55,25 +58,25 @@ The SSH MCP Server is a Model Context Protocol (MCP) server that provides SSH-ba
 ┌─────────────────────────────────────────────────────────────┐
 │                    MCP SSH Server                            │
 │  ┌─────────────────────────────────────────────────────────┐│
-│  │                   mcp_ssh_server.py                     ││
+│  │                       server.py                         ││
 │  │              (FastMCP Tool Definitions)                 ││
 │  └─────────────────────────────────────────────────────────┘│
 │                              │                               │
 │  ┌─────────────────────────────────────────────────────────┐│
-│  │                    ssh_client.py                        ││
+│  │                       client.py                         ││
 │  │               (SSH Connection Manager)                  ││
 │  └─────────────────────────────────────────────────────────┘│
 │                              │                               │
 │  ┌──────────┬──────────┬──────────┬──────────┬────────────┐ │
-│  │ssh_ops_  │ssh_ops_  │ssh_ops_  │ssh_ops_  │ssh_ops_    │ │
-│  │file.py   │directory │run.py    │task.py   │os.py       │ │
+│  │ops/      │ops/      │ops/      │ops/      │ops/        │ │
+│  │file.py   │directory │run.py    │task.py   │os_ops.py   │ │
 │  │          │.py       │          │          │            │ │
 │  └──────────┴──────────┴──────────┴──────────┴────────────┘ │
 └─────────────────────────────────────────────────────────────┘
                               │
                               ▼
 ┌─────────────────────────────────────────────────────────────┐
-│                    Remote Linux Server                       │
+│          Remote host (Linux, macOS, Windows, ...)            │
 │                      (via Paramiko SSH)                      │
 └─────────────────────────────────────────────────────────────┘
 ```
@@ -89,12 +92,15 @@ The SSH MCP Server is a Model Context Protocol (MCP) server that provides SSH-ba
 | Files | `ssh_file_*` | 12 | File operations |
 | Directories | `ssh_dir_*` | 11 | Directory operations |
 | Archives | `ssh_archive_*` | 2 | Archive operations |
+| Meta | `list_tools` | 1 | Lists the tools with a one-line summary each |
+
+46 tools in total. Every tool declares MCP annotations (read-only, additive or destructive), so clients can ask for confirmation only where it matters - see the [Tools Reference](40-tools-reference.md#tool-annotations).
 
 ## Quick Start
 
 1. **Configure a host** in `~/.mcp_ssh_hosts.toml`:
    ```toml
-   [admin@myserver.com]
+   ["admin@myserver.com"]
    password = "secretpassword"
    port = 22
    alias = "prod"
@@ -117,9 +123,10 @@ See the individual documentation files for detailed information on each topic.
 
 - [Installation](15-installation.md) - Install from PyPI
 - [Platform Compatibility](20-platform-compatibility.md) - Supported platforms and requirements
+- [macOS](MACOS_COMPATIBILITY.md), [Windows](25-windows-support.md), [Alternate Platforms](26-alternate-platforms.md) - platform specifics
 - [Host Configuration](30-host-configuration.md) - Host file format and options
 - [Tools Reference](40-tools-reference.md) - Complete tool documentation
 - [Command Execution](50-command-execution.md) - Command execution details
 - [Process Management](60-process-management.md) - Handle IDs and process concepts
-- [Logging](70-logging.md) - Logging configuration
+- [Logging](70-logging.md) - Where the server's log goes and what's in it
 - [Claude Desktop Setup](80-claude-desktop.md) - Claude Desktop integration

@@ -18,15 +18,16 @@ This SSH MCP server enables remote server management via SSH. This document desc
 | macOS | Windows Server 2016+ | Fully supported |
 | Linux | Windows Server 2016+ | Fully supported |
 | Any | Windows Server 2012 R2 | Not supported |
-| Any | BSD variants, routers, NAS, embedded Linux | Experimental (`flex`/capability-gated) - see [Alternate Platforms](26-alternate-platforms.md) |
+| Any | FreeBSD, BusyBox systems (Alpine, OpenWrt), Synology DSM | Supported with limits (capability-gated) - see [Alternate Platforms](26-alternate-platforms.md) |
 
 ## Client-Side Requirements
 
 The MCP server can run on **Windows, macOS, or Linux**. Requirements:
 
-- Python 3.10+
-- Paramiko >= 3.5.0
-- Standard SSH connectivity to target
+- Python 3.10 - 3.13
+- Network access to the target's SSH port
+
+Paramiko and the other dependencies are installed with the package.
 
 The client platform does not affect functionality since all operations use the Paramiko SSH library, which is cross-platform.
 
@@ -34,24 +35,21 @@ The client platform does not affect functionality since all operations use the P
 
 ### Linux
 
-All Linux distributions with SSH access are supported. No special requirements.
-
-Tested distributions:
-- Debian 11, 12
-- Ubuntu 20.04, 22.04, 24.04
-- CentOS 7, 8, 9
-- Rocky Linux 8, 9
-- Amazon Linux 2, 2023
+Any distribution with an SSH server, `bash` and GNU coreutils works without special
+setup. The full test suite runs against Debian 12; other mainstream distributions
+(Ubuntu, RHEL-family, Amazon Linux, ...) use the same tools and are expected to behave
+the same. Systems with a BusyBox userland (Alpine, OpenWrt) also connect as Linux but
+have limits - see [Alternate Platforms](26-alternate-platforms.md).
 
 ### macOS
 
-macOS 10.15 (Catalina) and later are supported. Remote Login must be enabled in System Preferences.
+macOS 10.15 (Catalina) and later are supported; the full test suite runs against macOS 14. Remote Login must be enabled in System Settings.
 
 See [MACOS_COMPATIBILITY.md](MACOS_COMPATIBILITY.md) for macOS-specific details.
 
 ### Windows
 
-Windows Server 2016 and later are supported. Requires:
+Windows Server 2016 and later, and Windows 10/11, are supported; the full test suite runs against Windows Server 2016. Requires:
 - PowerShell 5.0 or later (built-in on supported versions)
 - OpenSSH Server enabled
 
@@ -104,18 +102,13 @@ When connecting, the server automatically detects the remote OS:
 
 1. **Linux**: Detected via `uname -s` returning "Linux"
 2. **macOS**: Detected via `uname -s` returning "Darwin"
-3. **Windows**: Detected via `echo %OS%` returning "Windows_NT" or PowerShell availability
+3. **Windows**: Detected via `echo %OS%` returning "Windows_NT"
 4. **`flex`**: Any other target where `uname -s` succeeds but returns something
    else (e.g. `FreeBSD`) - see [Alternate Platforms](26-alternate-platforms.md)
 
-The detected OS type and subtype are available in connection status:
-
-```json
-{
-  "os_type": "windows",
-  "os_subtype": "windows_server_2019"
-}
-```
+`ssh_conn_connect` and `ssh_conn_status` report the detected OS as `os_type`
+(`linux`, `macos`, `windows` or `flex`); `ssh_conn_connect` and `ssh_conn_host_info`
+add a `system` block with the OS name and version read from the host.
 
 ## Key Differences by Platform
 
@@ -126,7 +119,9 @@ The detected OS type and subtype are available in connection status:
 | Path separator | `/` | `/` | `\` |
 | Archive format | `.tar.gz` | `.tar.gz` | `.zip` |
 | Permissions | Unix octal | Unix octal | ACLs |
-| Background tasks | `nohup &` | `nohup &` | `Start-Process` |
+| Background tasks | `nohup &` | `nohup &` | WMI process creation |
+| `cwd` parameter of `ssh_cmd_run` | Yes | Yes | No |
+| Unicode in command output | Yes | Yes | Use `ssh_file_read` for file contents |
 
 ## Unsupported Platforms
 
@@ -138,7 +133,7 @@ The following are explicitly not supported:
   (no `uname`, or the account is denied shell access entirely post-auth)
 
 **FreeBSD, embedded Linux (routers, NAS, BusyBox-based systems), and other
-non-standard POSIX targets** are handled on a best-effort basis via the
-`flex` platform and a capability-probing system - see
-[Alternate Platforms](26-alternate-platforms.md) for what's supported, what
-isn't, and the current work-in-progress caveats.
+non-standard POSIX targets** are handled via the `flex` platform and a
+capability-probing system. Alpine, OpenWrt, FreeBSD and Synology DSM are tested
+with their own suite; other devices are best-effort - see
+[Alternate Platforms](26-alternate-platforms.md) for what's supported and what isn't.

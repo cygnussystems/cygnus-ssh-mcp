@@ -47,6 +47,31 @@ if it fires, and kills.
 > anything that may take more than about a minute (package installs, image pulls,
 > large downloads), `ssh_task_launch` is usually the better tool.
 
+### Each command is a fresh process
+
+Every `ssh_cmd_run` call starts a new, non-interactive shell on the host, runs your
+command in it, and ends. Nothing carries over to the next call:
+
+- **No working directory.** A `cd` in one call has no effect on the next; each call
+  starts in the login user's home directory.
+- **No environment.** `export VAR=...` and shell variables are gone when the call ends.
+- **No interactive input.** There is no terminal, so a program that prompts
+  (`apt install` without `-y`, an editor, `ssh` asking about a host key) waits for
+  input that never comes and ends in an `io_timeout`. Use the non-interactive flags.
+
+To combine steps, put them in one command (`cd /srv/app && git pull && make`), or
+use the `cwd` parameter:
+
+```
+ssh_cmd_run(command="make test", cwd="/srv/app")
+```
+
+`cwd` applies to that call only and **fails closed**: if the directory doesn't exist,
+the command is not run at all and the status is `cwd_not_found`. It is available on
+Linux, macOS and other POSIX hosts. On Windows it isn't (the SSH server's default
+shell can be `cmd.exe` or PowerShell, and there is no single safe way to wrap both),
+so use absolute paths or `cd /d C:\dir && command` there.
+
 ### Supporting Tools
 
 | Tool | Purpose |
@@ -97,8 +122,9 @@ only one that ever kills).
 
 ### Runtime Timeout (`runtime_timeout`) - hard, the only one that kills
 - Limits total execution time regardless of output activity
-- Hard stop - firing this **DOES** attempt to kill the remote command, on Linux,
-  macOS, and Windows (non-sudo commands; sudo'd commands are the one remaining gap). This
+- Hard stop - firing this **DOES** kill the remote command, on Linux, macOS, and
+  Windows, including a command run with `use_sudo` (its whole process group is
+  killed). This
   still applies even to a command that's already been handed off to background
   monitoring after an `io_timeout`/`wait_timeout` - it's enforced there too, with an
   internal safety ceiling applied automatically if you never set one, so a
@@ -170,8 +196,8 @@ only one that ever kills).
 | `wait_timeout` | `wait_timeout` elapsed regardless of activity - remote command was **not** killed, genuinely still running (same as `io_timeout`) | N/A |
 | `runtime_timeout` | `runtime_timeout` exceeded - an attempt was made to kill the remote command | N/A |
 | `sudo_required` | Sudo access needed but not available | N/A |
-| `busy` | Another `ssh_cmd_run` is already in flight on this connection | N/A |
-| `error` | Unexpected failure (e.g. connection dropped) | N/A |
+| `busy` | Another `ssh_cmd_run` is still waiting, or another tool's operation is still running | N/A |
+| `error` | Unexpected failure. A dropped connection is reported as `CONNECTION_LOST` with `error_type: "connection_lost"` | N/A |
 
 ### `ssh_cmd_check_status` response `status` field
 
@@ -289,8 +315,8 @@ if result['status'] == 'io_timeout':
             break
 ```
 
-Note: `runtime_timeout` firing already attempts to kill the remote command (Linux, macOS,
-and Windows; non-sudo), so there's nothing left to poll for in that case. Polling to wait
+Note: `runtime_timeout` firing already kills the remote command (Linux, macOS and
+Windows, with or without sudo), so there's nothing left to poll for in that case. Polling to wait
 out a long command is the `io_timeout` pattern, shown above.
 
 ### Strategy 4: Periodic Check-Ins on a Chatty Command
@@ -374,9 +400,13 @@ Fast calls are unchanged: they return their normal result directly.
   `ssh_conn_is_connected`) answer immediately while a command runs
 
 ### Parallel Execution Options
-1. **Multiple connections** - Each handles one command
-2. **Pipeline commands** - Single command with pipes
-3. **Background tasks** - Non-blocking execution
+The server holds one connection at a time, so there is no "second connection" to
+run things side by side. Instead:
+
+1. **Background tasks** - `ssh_task_launch` returns at once; any number can run
+2. **Handed-off commands** - a command past its `io_timeout`/`wait_timeout` keeps
+   running while you start the next one
+3. **Pipeline commands** - a single command with pipes or `&`
 
 ### Pipeline Example
 ```
@@ -399,10 +429,19 @@ ssh_cmd_run(
 ```
 
 ### How Sudo Works
-1. Server retrieves sudo password from host configuration
-2. Command wrapped with `sudo -S -p ''` prefix
-3. Password piped to sudo via stdin
-4. Output captured normally
+1. Passwordless sudo is tried first (`sudo -n`); if it works, no password is used
+2. Otherwise the server takes the sudo password from the host configuration
+3. The command is wrapped as `sudo -k -S -p '' bash -c '<command>'` (`sh -c` on a host
+   without bash)
+4. The password is written to the command's input over the SSH channel. It is never
+   part of the command line, so it doesn't appear in the host's process list (`ps`)
+   or in the server's log
+5. The input is then closed, so your command itself sees an empty stdin
+6. Output is captured normally
+
+If no password is configured and passwordless sudo doesn't work, the status is
+`sudo_required`. On Windows there is no sudo: `use_sudo` is ignored, so connect as an
+administrator.
 
 ### Verify Sudo Access
 ```
@@ -441,13 +480,17 @@ ssh_cmd_history(
     "start_time": "2024-01-15T10:30:00Z",
     "end_time": "2024-01-15T10:30:01Z",
     "pid": 4821,
+    "origin": "user",
     "output": ["file1.txt", "file2.txt", "..."]
 }
 ```
 
 Note: there is no `status` field here - `exit_code` is `null` if the command hasn't
 completed (e.g. it's still running or hit an `io_timeout`). `output` is only present
-when `ssh_cmd_history(include_output=True)` is used.
+when `ssh_cmd_history(include_output=True)` is used. `origin` is `user` for commands
+run with `ssh_cmd_run`/`ssh_task_launch`; commands that other tools ran internally
+have their own origin and can be left out with `include_internal=False`. Handle IDs
+count up from 1 for each connection (the examples here use 1001).
 
 ---
 
@@ -463,4 +506,5 @@ when `ssh_cmd_history(include_output=True)` is used.
 5. **Use background tasks** (`ssh_task_launch`) for operations that should survive
    you disconnecting/reconnecting, not just this call returning
 6. **Verify sudo access** before running privileged commands
-7. **Clear history** periodically if storing sensitive commands
+7. **Keep secrets off command lines** - commands and their output stay in the
+   session's history, where the agent can read them. `ssh_cmd_clear_history` removes them
