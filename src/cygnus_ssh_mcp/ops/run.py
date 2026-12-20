@@ -40,6 +40,16 @@ class SshRunOperations(ABC):
         self.tail_keep = tail_keep
         self.logger = logging.getLogger(f"{__name__}.SshRunOperations")
 
+    def _no_sudo_message(self) -> str:
+        """Why use_sudo can't work on a host that has no sudo binary."""
+        message = "sudo is not installed on this host, so use_sudo=True can't be used here."
+        if getattr(self.ssh_client, 'user', None) == 'root':
+            message += (" You are connected as root, so the command already runs with full "
+                        "privileges: run it again without use_sudo.")
+        else:
+            message += " Connect as a user that has the rights the command needs."
+        return message
+
     # ==========================================================================
     # Abstract methods - implemented by platform-specific subclasses
     # ==========================================================================
@@ -711,8 +721,14 @@ class SshRunOperations_Linux(SshRunOperations):
                     return f"sudo -k -S -p '' {cmd_shell} -c {shlex.quote(cmd)}", True
                 else:
                     raise SudoRequired(cmd)
+            elif sudo_n_exit_code == 127 or 'not found' in sudo_n_stderr.lower():
+                raise SudoRequired(cmd, reason=self._no_sudo_message())
             else:
                 raise CommandFailed(sudo_n_exit_code, "", sudo_n_stderr)
+        except SudoRequired:
+            # Not a failed pre-check: the documented 'sudo_required' outcome. Up to 1.7.0
+            # it was wrapped in the SshError below and reached the caller as 'error'.
+            raise
         except Exception as e:
             raise SshError(f"Failed during sudo pre-check: {e}") from e
 

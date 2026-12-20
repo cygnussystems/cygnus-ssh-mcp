@@ -29,6 +29,19 @@ def _needs_sftp(s):
         pytest.skip(f"{s.host.name} has no SFTP")
 
 
+# --- use_sudo on a host without sudo --------------------------------------------------
+
+async def test_use_sudo_without_sudo_answers_sudo_required(session):
+    """The documented status, with a reason - not 'error' / "Failed during sudo pre-check"
+    (found by the LLM tester on OpenWrt, 1.7.1)."""
+    s = session
+    if s.host.has_sudo:
+        pytest.skip(f"{s.host.name} has sudo")
+    result = await s.call("ssh_cmd_run", {"command": "id -u", "use_sudo": True})
+    assert result.get('status') == 'sudo_required', result
+    assert "not installed" in result.get('error', ''), result
+
+
 # --- connect: platform detection and capability reporting -------------------------------
 
 async def test_connect_detects_platform_and_capabilities(session):

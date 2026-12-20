@@ -45,7 +45,9 @@ local shell unless the user asks for that.
    `ssh_dir_remove` has no preview - it acts immediately. The same care applies
    when you delete through the shell: for "older than N days" and other cases
    the delete tools can't express, **list first** (`find ... -print`), show the
-   user the list, and only then run the same `find` with `-delete`.
+   user the list, then **stop and wait for their answer**. Listing and deleting
+   in the same turn is not a preview. Run the same `find` with `-delete` only
+   after they agree (unless they already told you to delete without asking).
 
 ## Starting a session
 
@@ -117,9 +119,10 @@ Check liveness with `ssh_task_status(pid)`, read progress with
 stop with `ssh_task_kill(pid)`. It reports liveness only, not the exit code -
 if you need the exit code, append `; echo "EXIT:$?"` to the command (POSIX
 shells) and read it from the log. **To wait for a task**, call
-`ssh_task_status(pid)` again every so often until it reports the process gone,
-then read the log. Don't wrap a wait loop (`while kill -0 ...`) in
-`ssh_cmd_run`: it just turns into a handed-off command you have to poll anyway.
+`ssh_task_status(pid, wait_seconds=30)` until `running` is false, then read the
+log (`wait_seconds` needs server 1.7.1+; on an older server call it without, a
+few times). Don't wait through `ssh_cmd_run` - no `sleep 45; ps -p PID`, no
+`while kill -0 ...` loop: the status tool is the one that waits.
 
 ## Files
 

@@ -134,3 +134,43 @@ def test_send_sudo_password_writes_one_line_then_closes_stdin():
     ops._send_sudo_password(chan)
     assert chan.sent == b"s3cr3t-pw\n"
     assert chan.write_closed is True
+
+
+# --- sudo_required must reach the caller as SudoRequired (found by the LLM tester, 1.7.1) ---
+
+def test_handle_sudo_without_password_raises_sudo_required():
+    """Up to 1.7.0 SudoRequired was wrapped in a plain SshError ("Failed during sudo
+    pre-check"), so ssh_cmd_run answered 'error' instead of the documented 'sudo_required'."""
+    from cygnus_ssh_mcp.models import SudoRequired
+    ops = _make_ops(sudo_n_exit_code=1, sudo_n_stderr=b"sudo: a password is required\n")
+    try:
+        ops._handle_sudo("whoami")
+    except SudoRequired:
+        return
+    raise AssertionError("expected SudoRequired")
+
+
+def test_handle_sudo_without_sudo_binary_says_so():
+    from cygnus_ssh_mcp.models import SudoRequired
+    client = _FakeSshClient(sudo_n_exit_code=127, sudo_n_stderr=b"ash: sudo: not found\n")
+    client.user = 'root'
+    ops = SshRunOperations_Linux(client)
+    try:
+        ops._handle_sudo("whoami")
+    except SudoRequired as e:
+        assert "not installed" in str(e)
+        assert "without use_sudo" in str(e), "a root login should be told to drop use_sudo"
+        return
+    raise AssertionError("expected SudoRequired")
+
+
+def test_handle_sudo_without_sudo_binary_non_root():
+    from cygnus_ssh_mcp.models import SudoRequired
+    client = _FakeSshClient(sudo_n_exit_code=127, sudo_n_stderr=b"sh: sudo: not found\n")
+    client.user = 'someone'
+    try:
+        SshRunOperations_Linux(client)._handle_sudo("whoami")
+    except SudoRequired as e:
+        assert "not installed" in str(e) and "without use_sudo" not in str(e)
+        return
+    raise AssertionError("expected SudoRequired")

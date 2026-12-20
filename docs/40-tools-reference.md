@@ -361,8 +361,11 @@ Check status of a background task.
 | Parameter | Type | Required | Default | Description |
 |-----------|------|----------|---------|-------------|
 | `pid` | int | Yes | - | Process ID to check |
+| `wait_seconds` | float | No | 0 | Wait up to this long for the process to exit before answering; returns early when it is gone. Clamped to the server's wait cap (50 s). Since 1.7.1 |
 
-**Returns:** Dictionary with `pid`, `status`, `running`, `timestamp`
+**Returns:** Dictionary with `pid`, `status`, `running`, `timestamp` (and `waited_seconds` when `wait_seconds` was given)
+
+To wait for a task, call it with `wait_seconds=30` until `running` is `false`.
 
 ---
 

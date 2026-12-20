@@ -15,12 +15,24 @@ Fixes from the first test of the Agent Skill with fresh agents.
   the host's line from a known-hosts file, which cannot help: a pin is checked
   whatever those files say. It now says to replace or clear the pin, and names the
   key the host presented.
+- **`use_sudo` on a host without sudo answers `sudo_required`**, as documented, and
+  says why: sudo isn't installed, and when you are connected as root, that the
+  command can simply run without `use_sudo`. It used to answer `error` with "Failed
+  during sudo pre-check". The same goes for a missing sudo password.
 - `has_sudo` in the connection info is `false` on a host that has no `sudo` at all
   (for example a root login on a router). It used to say `true` there, next to
   `capabilities.sudo: false`.
 
+### New
+
+- **`ssh_task_status` can wait.** `wait_seconds=30` waits up to that long for the
+  process to exit and returns as soon as it has, so an agent can wait for a
+  background task without running `sleep` on the host.
+
 ### Changed
 
+- `ssh_host_update`'s description now carries the same host-key warning as
+  `ssh_conn_add_host` and lists its invalid-value errors.
 - **Agent Skill:** how to wait for a background task; a list-then-delete recipe for
   "older than N days" clean-ups; the two host-key refusals and their different fixes;
   the handle field is described as it is now.

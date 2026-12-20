@@ -61,8 +61,8 @@ class CommandFailed(SshError):
 
 
 class SudoRequired(SshError):
-    def __init__(self, cmd):
-        super().__init__(f"Password-less sudo required, or sudo password not provided for: {cmd}")
+    def __init__(self, cmd, reason=None):
+        super().__init__(reason or f"Password-less sudo required, or sudo password not provided for: {cmd}")
         self.cmd = cmd
 
 

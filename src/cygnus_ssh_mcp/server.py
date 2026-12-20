@@ -944,6 +944,13 @@ async def ssh_host_update(
     host: remove+re-add loses every field you don't explicitly resupply, since
     ssh_conn_add_host has no knowledge of the entry it just deleted.
 
+    Host keys: after a host-key refusal on connect, never set host_key_policy to 'off'
+    or change host_key_fingerprint on your own to get connected - tell the user, who
+    checks the key on the host first. An invalid host_key_policy or a malformed
+    host_key_fingerprint returns `{'status': 'error', 'error': ...}` naming the
+    allowed values ('accept-new', 'strict', 'off'; case-insensitive) or the expected
+    'SHA256:...' form, and changes nothing.
+
     `host_name` may be either the 'user@hostname' key or a configured alias - resolved
     the same way as ssh_conn_connect.
 
@@ -1407,15 +1414,20 @@ async def ssh_conn_verify_sudo() -> dict:
 @ssh_tool()
 @threaded_tool
 async def ssh_task_status(
-    pid: Annotated[int, Field(description="Process ID to check status for")]
+    pid: Annotated[int, Field(description="Process ID to check status for")],
+    wait_seconds: Annotated[float, Field(description="Wait up to this many seconds for the process to exit before answering (0, the default: answer at once). Returns early as soon as the process is gone. Use this to wait for a task - e.g. wait_seconds=30 in a loop - instead of running `sleep` through ssh_cmd_run. Clamped to the server's per-call wait cap (default 50s).", ge=0)] = 0,
 ) -> dict:
     """
     Check the liveness of a background task by PID (from ssh_task_launch, or any other
     real remote PID - e.g. the `pid` field from ssh_cmd_run). This does a live check on
     the remote host every call, not a cached lookup, so it's safe to call repeatedly.
 
+    To wait for a task to finish, call this with wait_seconds (e.g. 30) until `running`
+    is false, then read the task's log.
+
     Returns:
-        `{'pid', 'status', 'running' (bool, True iff status=='running'), 'timestamp'}`.
+        `{'pid', 'status', 'running' (bool, True iff status=='running'), 'timestamp'}`,
+        plus `waited_seconds` when wait_seconds was given.
         `status` is one of:
         - 'running': the process currently exists.
         - 'exited': the process is gone - it either completed or was killed; there's
@@ -1429,12 +1441,22 @@ async def ssh_task_status(
         
     try:
         status = mcp.ssh_client.task_status(pid)
+        waited = 0.0
+        if wait_seconds:
+            budget = min(wait_seconds, max_foreground_wait) if max_foreground_wait else wait_seconds
+            started = time.monotonic()
+            while status == 'running' and (time.monotonic() - started) < budget:
+                await asyncio.sleep(min(2.0, max(0.1, budget - (time.monotonic() - started))))
+                status = mcp.ssh_client.task_status(pid)
+            waited = round(time.monotonic() - started, 1)
         result = {
             'pid': pid,
             'status': status,
             'running': status == 'running',
             'timestamp': datetime.now(UTC).isoformat()
         }
+        if wait_seconds:
+            result['waited_seconds'] = waited
         if status == 'error':
             reason = getattr(mcp.ssh_client.task_ops, 'last_status_error', None)
             result['reason'] = reason or "the status check failed"

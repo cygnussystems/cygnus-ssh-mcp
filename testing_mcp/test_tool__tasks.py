@@ -359,3 +359,40 @@ async def test_task_not_in_history(mcp_test_environment):
             logger.info("SSH connection for task history test cleaned up")
 
     print_test_footer()
+
+
+@pytest.mark.asyncio
+async def test_task_status_wait_seconds_returns_when_task_exits(mcp_test_environment):
+    """ssh_task_status(wait_seconds=N) waits for the process to exit and returns early
+    (1.7.1): the way to wait for a task without running `sleep` on the host."""
+    async with Client(mcp) as client:
+        assert await make_connection(client), "Failed to establish SSH connection"
+        launched = json.loads(extract_result_text(
+            await client.call_tool("ssh_task_launch", {"command": "sleep 4"})))
+        pid = launched['pid']
+        pids = [pid]
+        try:
+            # No wait: answers at once, still running, no waited_seconds field.
+            now = json.loads(extract_result_text(await client.call_tool("ssh_task_status", {"pid": pid})))
+            assert now['running'] is True and 'waited_seconds' not in now, now
+
+            started = time.monotonic()
+            done = json.loads(extract_result_text(
+                await client.call_tool("ssh_task_status", {"pid": pid, "wait_seconds": 40})))
+            elapsed = time.monotonic() - started
+            assert done['status'] == 'exited' and done['running'] is False, done
+            assert elapsed < 25, f"should return when the task exits, not after the full wait ({elapsed:.1f}s)"
+            assert 0 < done['waited_seconds'] <= elapsed + 1, done
+
+            # A wait that runs out: still running, waited about that long.
+            launched = json.loads(extract_result_text(
+                await client.call_tool("ssh_task_launch", {"command": "sleep 30"})))
+            pid2 = launched['pid']
+            pids.append(pid2)
+            still = json.loads(extract_result_text(
+                await client.call_tool("ssh_task_status", {"pid": pid2, "wait_seconds": 3})))
+            assert still['running'] is True and 2.5 <= still['waited_seconds'] <= 10, still
+            await client.call_tool("ssh_task_kill", {"pid": pid2})
+        finally:
+            logs = " ".join(f"/tmp/task-{p}.log" for p in pids)
+            await client.call_tool("ssh_cmd_run", {"command": f"rm -f {logs}"})
