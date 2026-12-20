@@ -37,6 +37,10 @@ async def test_connect_detects_platform_and_capabilities(session):
     caps = s.connect_result.get('capabilities', {})
     assert caps.get('sftp') is s.host.has_sftp, caps
     assert caps.get('sudo') is s.host.has_sudo, caps
+    # has_sudo must not claim sudo on a host that has none (it did up to 1.7.0, because a
+    # login password counts as a sudo password).
+    if not s.host.has_sudo:
+        assert s.connect_result['connection']['has_sudo'] is False, s.connect_result['connection']
     warnings = " ".join(s.connect_result.get('capability_warnings', []))
     assert ("SFTP subsystem" in warnings) is (not s.host.has_sftp), warnings
 

@@ -197,6 +197,19 @@ def test_pin_mismatch_refuses(known_hosts, key_a, key_b, server_factory):
         _connect(srv.port, pin=host_keys.fingerprint(key_b))
 
 
+def test_pin_mismatch_advice_is_about_the_pin(known_hosts, key_a, key_b, server_factory):
+    """A pin is checked whatever the known-hosts files say, so the refusal must not tell
+    the user to edit a known-hosts file (it did up to 1.7.0), and must name the presented
+    key so the pin can be replaced."""
+    srv = server_factory(key_a)
+    with pytest.raises(host_keys.HostKeyRefused) as exc:
+        _connect(srv.port, pin=host_keys.fingerprint(key_b))
+    message = str(exc.value)
+    assert "remove the old entry" not in message
+    assert f'host_key_fingerprint="{host_keys.fingerprint(key_a)}"' in message
+    assert "does not help" in message
+
+
 def test_pin_checked_even_when_policy_off(known_hosts, key_a, key_b, server_factory):
     srv = server_factory(key_a)
     with pytest.raises(host_keys.HostKeyRefused, match="pinned fingerprint"):

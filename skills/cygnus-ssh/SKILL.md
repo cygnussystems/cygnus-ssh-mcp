@@ -42,7 +42,10 @@ local shell unless the user asks for that.
 6. **Destructive directory tools default to dry run.** `ssh_dir_delete` and
    `ssh_dir_batch_delete_files` only preview unless you pass `dry_run=False`.
    Show the user the preview before deleting anything that matters.
-   `ssh_dir_remove` has no preview - it acts immediately.
+   `ssh_dir_remove` has no preview - it acts immediately. The same care applies
+   when you delete through the shell: for "older than N days" and other cases
+   the delete tools can't express, **list first** (`find ... -print`), show the
+   user the list, and only then run the same `find` with `-delete`.
 
 ## Starting a session
 
@@ -60,7 +63,11 @@ to a host records its key; if a later connect is refused because the key
 changed or doesn't match a pin, **stop and tell the user** - quote the
 fingerprints from the error. It may be a reinstalled host, or someone
 intercepting the connection. Only the user can decide which; never set
-`host_key_policy` to `off`, or change a pin, just to get connected.
+`host_key_policy` to `off`, or change a pin, just to get connected. The two
+refusals have different fixes once the user has confirmed the new key: a
+**changed key** is fixed by removing the host's old line from the known-hosts
+file; a **pin mismatch** only by updating or clearing the pin
+(`ssh_host_update`) - a pin overrides the known-hosts files.
 
 **Approvals.** The tools are annotated (read-only vs. destructive), so the
 user's client may ask them to confirm commands, deletions and overwrites. A
@@ -94,8 +101,11 @@ that. To change one field later, use `ssh_host_update`, not remove + add.
 - After a handoff, loop `ssh_cmd_check_status(handle_id=<id>, wait_seconds=5-30)`
   until `completed`, `killed`, or `completed_exit_code_unknown`. Read output
   with `ssh_cmd_output(handle_id=...)`. Stop it with `ssh_cmd_kill`.
-- The response field is `id`; every follow-up tool calls it `handle_id`.
-- `output` and `stderr` are separate. Check `stderr` even on `success`.
+- The response carries the handle as `handle_id` (and as `id`, same value); pass
+  it to the follow-up tools as `handle_id`.
+- `output` (stdout) and `stderr` are separate. Check `stderr` even on `success`.
+  On `command_failed`, server versions up to 1.7.0 name stdout `stdout` instead
+  of `output`; later versions return both.
 - Output is capped inline at ~32 KB per stream; if `output_truncated` is true,
   page with `ssh_cmd_output(start_line=...)` or redirect to a file.
 - `runtime_timeout` is the only knob that kills. Set it generously as a safety
@@ -106,7 +116,10 @@ Check liveness with `ssh_task_status(pid)`, read progress with
 `ssh_file_read(stdout_log)` (or `tail` via `ssh_cmd_run` on no-SFTP hosts),
 stop with `ssh_task_kill(pid)`. It reports liveness only, not the exit code -
 if you need the exit code, append `; echo "EXIT:$?"` to the command (POSIX
-shells) and read it from the log.
+shells) and read it from the log. **To wait for a task**, call
+`ssh_task_status(pid)` again every so often until it reports the process gone,
+then read the log. Don't wrap a wait loop (`while kill -0 ...`) in
+`ssh_cmd_run`: it just turns into a handed-off command you have to poll anyway.
 
 ## Files
 

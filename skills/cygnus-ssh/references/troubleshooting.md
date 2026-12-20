@@ -8,7 +8,8 @@ Symptom -> likely cause -> what to do.
 |---|---|---|
 | Host not found on connect | Wrong alias, or a different config file is active | `ssh_host_list` (check `config_path`); `ssh_host_use_config()` with no argument restores the default file |
 | Auth failure | Wrong/rotated password, key not authorized | Ask the user; fix with `ssh_host_update` - never read the config file |
-| "Host key ... has changed" or "doesn't match its pinned fingerprint" | Host reinstalled / keys regenerated - or the connection is being intercepted | Stop. Tell the user both fingerprints from the error; they check the key on the host. Don't switch `host_key_policy` to `off` or change the pin yourself |
+| "Host key ... has changed" | Host reinstalled / keys regenerated - or the connection is being intercepted | Stop. Tell the user both fingerprints from the error; they check the key on the host. If the new key is right, the user removes the host's old line from the known-hosts file named in the error. Don't switch `host_key_policy` to `off` yourself |
+| "doesn't match its pinned fingerprint" | As above, or the pin was entered wrongly | Stop and tell the user, as above. Editing a known-hosts file does not help: a pin is checked first. If the presented key is right, the pin is replaced or cleared with `ssh_host_update` - on the user's say-so, not yours |
 | "not in any known-hosts file and host_key_policy is 'strict'" | First connect to a host set to `strict` | Tell the user the presented fingerprint; they pin it (`ssh_host_update host_key_fingerprint=...`) after checking it on the host |
 | Connect succeeds, every command rejected | Device allows login but no shell (e.g. Synology SRM router, restricted vendor CLI) | Nothing to fix from here; tell the user the account has no shell access |
 | Tools worked earlier, now error | Connection died while idle (firewall/NAT timeout, host reboot) | `ssh_conn_is_connected` (real round trip), then `ssh_conn_connect` again |

@@ -1,5 +1,30 @@
 # Changelog
 
+## 1.7.1 - unreleased
+
+Fixes from the first test of the Agent Skill with fresh agents.
+
+### Fixed
+
+- **A failed command's response has the same fields as a successful one.**
+  `ssh_cmd_run` with status `command_failed` named the command's output `stdout`,
+  where every other status (and the tool's own description) says `output`, and it had
+  no `pid`, `start_time` or `end_time`. It now has all of them; `stdout` is still
+  there with the same content, so nothing that read it breaks.
+- **A host-key pin mismatch gives advice that works.** The refusal suggested removing
+  the host's line from a known-hosts file, which cannot help: a pin is checked
+  whatever those files say. It now says to replace or clear the pin, and names the
+  key the host presented.
+- `has_sudo` in the connection info is `false` on a host that has no `sudo` at all
+  (for example a root login on a router). It used to say `true` there, next to
+  `capabilities.sudo: false`.
+
+### Changed
+
+- **Agent Skill:** how to wait for a background task; a list-then-delete recipe for
+  "older than N days" clean-ups; the two host-key refusals and their different fixes;
+  the handle field is described as it is now.
+
 ## 1.7.0 - 2026-12-20
 
 A security and supply-chain release. The aim: an agent with SSH access should only

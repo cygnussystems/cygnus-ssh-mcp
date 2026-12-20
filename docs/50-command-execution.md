@@ -229,8 +229,8 @@ Note this is a separate field (`result`, not `status`) on the `ssh_cmd_kill` res
 
 ### What's kept, and what's returned
 - stdout and stderr are captured into **separate** buffers - never interleaved - and
-  returned as two fields (`output` and `stderr`; `stdout`/`stderr` for
-  `command_failed`). A command that succeeds can still have written to stderr
+  returned as two fields, `output` and `stderr` (up to 1.7.0 a `command_failed`
+  response named stdout `stdout`; it now has `output`, and `stdout` as an alias). A command that succeeds can still have written to stderr
   (warnings, progress meters), so check `stderr` even on `status='success'`.
 - **Kept in memory:** up to **2 MB per stream per command** (`--max-output` /
   `MCP_SSH_MAX_OUTPUT`). Past that, the **earliest** lines are dropped - and counted.

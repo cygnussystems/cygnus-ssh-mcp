@@ -94,6 +94,16 @@ back it up.
 Always run the dry run, show the user what would go, then repeat with
 `dry_run=False`.
 
+**Deleting by age** ("logs older than 30 days"): `ssh_dir_batch_delete_files`
+matches by name only, so this goes through the shell. Keep the same two steps:
+
+1. `ssh_cmd_run("find /var/log/app -type f -name '*.log' -mtime +30 -print")`
+   and show the user the list (or the count and a sample).
+2. After they agree, the same command with `-delete` in place of `-print`.
+
+On Windows: `powershell -NoProfile -Command "Get-ChildItem ... | Where-Object
+LastWriteTime -lt (Get-Date).AddDays(-30)"` first, then add `| Remove-Item`.
+
 ## Searching and listing
 
 | Need | Tool |

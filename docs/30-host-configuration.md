@@ -328,10 +328,15 @@ key, which let a man-in-the-middle impersonate a host). Each host has a
   if the host presents anything else, whatever the policy. A pinned host doesn't need
   to be in any known-hosts file, even with `strict`. Get the fingerprint on the host
   itself: `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`.
-- A refusal says which key the host presented and which was expected. If the change
-  is expected (host reinstalled, keys regenerated), delete the host's line from
-  `~/.mcp_ssh_known_hosts` (or `~/.ssh/known_hosts`), or pin the new key with
-  `ssh_host_update`. If it isn't expected, don't connect until you know why.
+- A refusal says which key the host presented and which was expected. If it isn't
+  expected, don't connect until you know why. If it is (host reinstalled, keys
+  regenerated), the fix depends on which check refused:
+    - **the key changed** (it differs from the one in a known-hosts file): delete the
+      host's line from `~/.mcp_ssh_known_hosts` (or `~/.ssh/known_hosts`), or pin the
+      new key with `ssh_host_update`;
+    - **the key doesn't match the pin**: replace the pin with `ssh_host_update
+      host_key_fingerprint="SHA256:..."`, or clear it with an empty string. Editing a
+      known-hosts file doesn't help, because a pin is checked whatever those files say.
 
 ```toml
 ["admin@critical.example.com"]

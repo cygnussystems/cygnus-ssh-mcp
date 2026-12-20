@@ -438,6 +438,12 @@ rm -rf "$PROBE_DIR" 2>/dev/null
         # tool that reads/writes/stats over SFTP then failed with "EOF during negotiation",
         # and ssh_file_stat even reported existing files as missing (2026-09-28).
         self.capabilities['sftp'] = self._probe_sftp()
+        # `has_sudo` starts as "a sudo password is configured" (which the login password
+        # counts as). If the probe found no sudo binary at all, say so - a root login on a
+        # router otherwise reported has_sudo=True next to capabilities.sudo=False.
+        if self.capabilities.get('sudo') is False:
+            with self._status_lock:
+                self._connection_status['has_sudo'] = False
 
     SFTP_UNAVAILABLE_MESSAGE = (
         "SFTP is not available on this host (its SSH server has no SFTP subsystem - common on "

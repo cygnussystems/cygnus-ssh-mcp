@@ -1639,6 +1639,7 @@ async def ssh_cmd_run(
         `status` is one of:
         - 'success': command completed with exit code 0. `exit_code`, `output`, `stderr` populated.
         - 'command_failed': completed with a non-zero exit code. `exit_code`, `output`, `stderr` populated.
+          (`stdout` repeats `output` here, for callers written against 1.7.0 and earlier.)
         - 'cwd_not_found': the `cwd` parameter didn't exist on the remote host - the
           command was NOT executed at all (fails closed).
         - 'io_timeout': no output within `io_timeout` seconds - remote command was NOT
@@ -1777,16 +1778,25 @@ async def ssh_cmd_run(
     except CommandFailed as e:
         logger.warning(f"Command failed with exit code {e.exit_code}: {command}")
         failed_handle = getattr(e, 'handle', None)
-        return {
+        failed = {
             'status': 'command_failed',
             **({'id': failed_handle.id, 'handle_id': failed_handle.id} if failed_handle else {}),
             'command': command,
             'exit_code': e.exit_code,
-            **(_output_fields(failed_handle, stdout_key='stdout') if failed_handle
-               else {'stdout': e.stdout, 'stderr': e.stderr}),
+            **(_output_fields(failed_handle) if failed_handle
+               else {'output': e.stdout, 'stderr': e.stderr}),
+            **({'pid': failed_handle.pid,
+                'cwd': failed_handle.cwd,
+                'start_time': failed_handle.start_ts.isoformat(),
+                'end_time': failed_handle.end_ts.isoformat() if failed_handle.end_ts else None}
+               if failed_handle else {}),
             'error': str(e),
             'timestamp': datetime.now(UTC).isoformat()
         }
+        # Up to 1.7.0 this response named stdout `stdout`, unlike every other status.
+        # `output` is the documented name; `stdout` stays as an alias for old callers.
+        failed['stdout'] = failed['output']
+        return failed
     except SudoRequired as e:
         logger.warning(f"Sudo required but not available: {command}")
         return {

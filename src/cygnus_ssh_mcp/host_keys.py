@@ -175,7 +175,14 @@ def _pin_mismatch(hostname: str, key: paramiko.PKey, pin: str) -> str:
     return (
         f"Host key for {hostname} doesn't match its pinned fingerprint: the host presented "
         f"a {key.get_name()} key {fingerprint(key)}, but host_key_fingerprint is {pin}. "
-        + _fix_hint(hostname)
+        "This can mean the host was reinstalled or its SSH keys regenerated, that the pin "
+        "was entered wrongly - or that something is intercepting the connection. Don't "
+        "connect until the user has checked the key on the host itself "
+        "(`ssh-keygen -lf /etc/ssh/ssh_host_*_key.pub`). If the presented key is the right "
+        f"one, replace the pin with ssh_host_update host_key_fingerprint=\"{fingerprint(key)}\", "
+        "or clear it with host_key_fingerprint=\"\" to go back to the host's host_key_policy. "
+        "A pin is checked whatever the policy and known-hosts files say, so editing a "
+        "known-hosts file does not help here."
     )
 
 

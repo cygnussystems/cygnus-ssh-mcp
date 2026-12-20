@@ -140,6 +140,11 @@ async def test_ssh_run_failure(mcp_test_environment):
             assert result_json['status'] == 'command_failed', f"Expected status 'command_failed', got {result_json.get('status')}"
             assert result_json['exit_code'] == 42, f"Expected exit code 42, got {result_json.get('exit_code')}"
             assert get_expected_exit_code_error() in result_json.get('error', ''), "Error message should mention exit code 42"
+            # Same field names as a success response (up to 1.7.0 stdout was `stdout` here,
+            # with no pid or times); `stdout` stays as an alias.
+            for field in ('output', 'stderr', 'handle_id', 'pid', 'start_time', 'end_time'):
+                assert field in result_json, f"command_failed response lacks '{field}': {sorted(result_json)}"
+            assert result_json['stdout'] == result_json['output']
             
             logger.info("SSH run failure test completed successfully")
         except Exception as e:
