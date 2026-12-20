@@ -8,7 +8,7 @@ These tests drive the server tools with a fake SSH client, so they need no host.
 """
 import json
 import re
-from datetime import datetime, UTC
+from datetime import datetime, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -28,7 +28,7 @@ def _handle(exit_code, stdout=("out-line",), stderr=("err-line",)):
         h.add_stderr_output(line + "\n")
     h.exit_code = exit_code
     h.running = False
-    h.end_ts = datetime.now(UTC)
+    h.end_ts = datetime.now(timezone.utc)
     return h
 
 
