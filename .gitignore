@@ -55,3 +55,4 @@ marketing/
 temp_test_dir/
 testing_mcp/ssh_hosts.toml
 testing_mcp/test_hosts.toml
+inbox/
