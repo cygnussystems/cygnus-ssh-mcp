@@ -49,7 +49,7 @@ testing_mcp/.env
 # Not for the public repo (local-only; untracked in 1.7.0)
 .mcp.json
 .claude/
-docs_internal/
+knowledge_base/
 issues/
 marketing/
 temp_test_dir/

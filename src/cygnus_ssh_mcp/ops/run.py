@@ -89,7 +89,7 @@ class SshRunOperations(ABC):
 
         Not implemented for Windows by default - there's no single reliable target
         shell to wrap against (cmd.exe vs PowerShell DefaultShell ambiguity), see
-        docs_internal/CMD-EXECUTION-MODEL.md. Subclasses that do support it should
+        docs/50-command-execution.md. Subclasses that do support it should
         set CWD_INVALID_MARKER and override this.
         """
         if cwd is None:
@@ -157,7 +157,7 @@ class SshRunOperations(ABC):
         No-op by default - handle.pid then stays paramiko's local channel id
         (see _capture_pid), which is NOT a real remote PID and cannot be used to
         signal/kill the remote process. Not implemented for Windows; see
-        docs_internal/CMD-EXECUTION-MODEL.md.
+        docs/50-command-execution.md.
         """
         return cmd
 
@@ -177,7 +177,7 @@ class SshRunOperations(ABC):
             sudo: Whether to run with elevated privileges
             cwd: Run in this directory for this call only (Linux/macOS). Fails closed -
                 the command never runs if the directory doesn't exist. Not remembered
-                across calls; see docs_internal/CMD-EXECUTION-MODEL.md.
+                across calls; see docs/50-command-execution.md.
             wait_timeout: Total elapsed wait in seconds, regardless of output activity -
                 unlike io_timeout, fires even if the command is actively producing
                 output. Same non-killing handoff behavior as io_timeout.
