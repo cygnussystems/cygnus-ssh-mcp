@@ -12,10 +12,13 @@ Local Windows PC (Orchestrator)
 +----------------------------------------------------+
 |  Runner Machines (each runs tests against 3 targets) |
 +------------------+-----------------+---------------+
-| Linux VM (.27)   | Win Server (.9) | macOS (.53)   |
-| test/testpwd     | claude/pwd      | claude/pwd    |
+| Linux VM (.27)   | Win Server (.9) | macOS (.109)  |
 +------------------+-----------------+---------------+
 ```
+
+Hosts, users and passwords are read from `testing_mcp/.env`
+(`LINUX_SSH_*`, `WINDOWS_SSH_*`, `MACOS_SSH_*`), the same file the test suites use.
+`config.py` holds no credentials; the run stops early if one is missing.
 
 ## Test Matrix
 

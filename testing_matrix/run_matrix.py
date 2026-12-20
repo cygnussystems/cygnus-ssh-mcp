@@ -32,7 +32,7 @@ project_root = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
 src_path = os.path.join(project_root, 'src')
 sys.path.insert(0, src_path)
 
-from config import RUNNERS, TARGETS, MATRIX_WORKSPACE, TEST_DEPENDENCIES
+from config import RUNNERS, TARGETS, MATRIX_WORKSPACE, TEST_DEPENDENCIES, missing_credentials
 import tempfile
 from pathlib import Path
 from cygnus_ssh_mcp import server as _server
@@ -159,7 +159,7 @@ def build_wheel() -> str:
 
 
 def generate_env_content() -> str:
-    """Generate .env file content with all target credentials."""
+    """Generate the runner's .env from the targets (all read from testing_mcp/.env)."""
     lines = [
         "# Auto-generated for matrix testing",
         "",
@@ -496,6 +496,12 @@ async def main():
         targets = ['linux', 'windows', 'macos']
     else:
         targets = [args.target]
+
+    # Credentials come only from testing_mcp/.env - stop early if any are missing
+    missing = sorted({k for name in set(runners) | set(targets) for k in missing_credentials(name)})
+    if missing:
+        print("Missing in testing_mcp/.env: " + ", ".join(missing))
+        sys.exit(1)
 
     print(f"\nTest Matrix: {len(runners)} runner(s) x {len(targets)} target(s)")
     print(f"Runners: {', '.join(runners)}")
