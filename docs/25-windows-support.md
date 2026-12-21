@@ -102,6 +102,9 @@ The `ssh_file_stat` tool returns owner information but not Unix-style permission
 
 ### Line Endings
 
+Uploading from a Windows machine to a Linux or macOS host: pass `line_endings="lf"` to
+`ssh_file_transfer`, or the file keeps its CRLF line endings (the result warns about it).
+
 Windows uses `\r\n` (CRLF) line endings. The tools handle this automatically:
 - File writes preserve the content as-is
 - File reads may include `\r\n` in output

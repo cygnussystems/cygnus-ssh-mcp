@@ -29,6 +29,8 @@ UTC = timezone.utc  # datetime.UTC is 3.11+; this package supports 3.10
 from cygnus_ssh_mcp.client import SshClient
 from cygnus_ssh_mcp import host_keys
 from cygnus_ssh_mcp.tool_annotations import annotations_for
+from cygnus_ssh_mcp.param_names import ParameterNameMiddleware
+from cygnus_ssh_mcp import line_endings as line_endings_mod
 from cygnus_ssh_mcp.models import SshError, CommandTimeout, CommandRuntimeTimeout, CommandFailed, SudoRequired, BusyError, CwdNotFound, OutputLimits, OperationProgress, set_current_progress, report_progress
 from cygnus_ssh_mcp.ps_encode import powershell_encoded_command
 from cygnus_ssh_mcp.ops.capability_gate import describe_capabilities
@@ -158,6 +160,9 @@ except Exception as e:
     sys.exit(1)
 
 
+mcp.add_middleware(ParameterNameMiddleware())
+
+
 def ssh_tool():
     """Register a tool with its MCP annotations from tool_annotations - the one place
     that classifies every tool as read-only, additive or destructive. A tool missing
@@ -283,6 +288,20 @@ def _not_connected_message():
     return message
 
 
+def _keyfile_problem(keyfile):
+    """Why `keyfile` can't be used as a private key file, or None. The value itself is
+    never put in the message: a password typed into the wrong field of the hosts file was
+    once handed to open() and came back in the error text (2026-12)."""
+    try:
+        if os.path.isfile(os.path.expanduser(keyfile)):
+            return None
+    except (OSError, ValueError):
+        pass
+    return ("the `keyfile` setting is not the path of an existing file on this machine. It "
+            "must be the path of an SSH private key (e.g. ~/.ssh/id_ed25519). Its value is "
+            "not shown, in case something other than a path was stored there")
+
+
 def _connection_label():
     """The configured alias, else user@host - from local state only (no remote call:
     this runs right after a connection failure)."""
@@ -303,6 +322,8 @@ def _handle_possible_connection_loss(exc):
     """If `exc` is a connection failure and the link is really dead, drop the connection
     and return a CONNECTION_LOST SshError to raise instead; otherwise return None."""
     global _last_connection_loss
+    if getattr(exc, 'while_connecting', False):
+        return None  # a connect that failed is not an open connection that was lost
     if not _looks_like_connection_loss(exc):
         return None
     client = mcp.ssh_client
@@ -676,18 +697,26 @@ async def ssh_conn_connect(
         None on macOS), while `system.os_version` is the human-readable version string
         reported by the OS itself (e.g. '12 (bookworm)', '14.8.9').
     """
+    previous = None
     try:
         # Try to resolve the host by key or alias
         resolved_key, host_config = host_manager.resolve_host(host_name)
             
-        if mcp.ssh_client:
-            logger.warning("Closing existing SSH connection")
-            mcp.ssh_client.close()
-            
         # Expand ~ in keyfile path if present
         keyfile = host_config.get('keyfile')
         if keyfile:
+            problem = _keyfile_problem(keyfile)
+            if problem:
+                raise SshError(f"Can't connect to {host_name}: {problem}. Correct it with "
+                               f"ssh_host_update(host_name='{host_name}', keyfile='<path>'). "
+                               f"Nothing was changed; any open connection is still open.")
             keyfile = os.path.expanduser(keyfile)
+
+        if mcp.ssh_client:
+            previous = _connection_label()
+            logger.warning("Closing existing SSH connection")
+            old_client, mcp.ssh_client = mcp.ssh_client, None
+            old_client.close()
 
         mcp.ssh_client = SshClient(
             host=host_config['parsed_host'],
@@ -762,7 +791,11 @@ async def ssh_conn_connect(
         return result
     except Exception as e:
         logger.error(f"Failed to connect to {host_name}: {e}")
-        raise
+        if previous and mcp.ssh_client is None and type(e) is SshError:
+            e = SshError(f"{e} (connecting to {host_name}). The previous connection, to "
+                         f"{previous}, was closed first: no connection is open now.")
+        e.while_connecting = True
+        raise e
 
 
 @ssh_tool()
@@ -841,6 +874,8 @@ async def ssh_conn_add_host(
                 'status': 'error',
                 'error': 'Either password or keyfile must be provided for authentication'
             }
+        if keyfile and _keyfile_problem(keyfile):
+            return {'status': 'error', 'error': "keyfile: no file exists at that path on the machine this MCP server runs on. Pass the path of an SSH private key (e.g. ~/.ssh/id_ed25519). Nothing was saved."}
 
         key = f"{user}@{host}"
         existing = host_manager.get_host(key)
@@ -988,6 +1023,9 @@ async def ssh_host_update(
         'host_key_policy': host_key_policy,
         'host_key_fingerprint': host_key_fingerprint,
     }
+
+    if keyfile and _keyfile_problem(keyfile):
+        return {'status': 'error', 'error': "keyfile: no file exists at that path on the machine this MCP server runs on. Pass the path of an SSH private key (e.g. ~/.ssh/id_ed25519). Nothing was saved."}
 
     merged = dict(existing)
     updated_fields = []
@@ -2895,7 +2933,8 @@ async def ssh_file_transfer(
         direction: Annotated[Literal['upload', 'download'], Field(description="Transfer direction")],
         local_path: Annotated[str, Field(description="Local file path")],
         remote_path: Annotated[str, Field(description="Remote file path")],
-        use_sudo: Annotated[bool, Field(description="Use sudo for transfer")] = False
+        use_sudo: Annotated[bool, Field(description="Use sudo for transfer")] = False,
+        line_endings: Annotated[Literal['keep', 'lf', 'crlf'], Field(description="Line endings of the file at its destination. 'keep' (default): transfer the bytes unchanged. 'lf': convert to Unix line endings - use this when uploading a script or config file from a Windows machine to Linux/macOS. 'crlf': convert to Windows line endings. Only text files are converted; a binary file is transferred unchanged and the result says so.")] = 'keep'
 ) -> dict:
     """
     Transfer a single FILE between the local machine (running this MCP server) and
@@ -2911,10 +2950,18 @@ async def ssh_file_transfer(
     immediately instead of attempting these Unix commands - connect as
     Administrator instead.
 
+    Line endings: a text file with Windows (CRLF) line endings uploaded to a
+    Linux/macOS host is transferred as it is unless you pass line_endings='lf'; the
+    result then carries a `warning`, because such a script or config file often does
+    not work there. With 'lf' or 'crlf' the result has `line_endings` and
+    `line_endings_converted` (how many line endings changed).
+
     Returns:
         `{'operation' (human-readable description of what happened), 'success':
-        True, 'local_path', 'remote_path', 'sudo', 'connection'}`. Raises an
-        exception on failure rather than returning a `success: False` dict.
+        True, 'local_path', 'remote_path', 'sudo', 'connection'}`, plus `warning` or
+        `line_endings` / `line_endings_converted` / `line_endings_note` as described
+        above. Raises an exception on failure rather than returning a
+        `success: False` dict.
     """
     if not mcp.ssh_client:
         raise SshError(_not_connected_message())
@@ -2925,14 +2972,31 @@ async def ssh_file_transfer(
             "This tool's sudo staging path uses Unix-only shell commands (mv/chmod/rm)."
         )
 
+    extra = {}
+    converted_copy = None
+    upload_source = local_path
     try:
+        if direction == 'upload':
+            kind = line_endings_mod.sniff(local_path) if os.path.isfile(local_path) else None
+            if line_endings != 'keep' and kind == 'binary':
+                extra['line_endings_note'] = "binary file: transferred unchanged, line endings not converted"
+            elif line_endings != 'keep' and kind is not None:
+                fd, converted_copy = tempfile.mkstemp(prefix='ssh_transfer_', suffix='.tmp')
+                os.close(fd)
+                extra['line_endings'] = line_endings
+                extra['line_endings_converted'] = line_endings_mod.convert_file(local_path, converted_copy, line_endings)
+                upload_source = converted_copy
+            elif kind in ('crlf', 'mixed') and mcp.ssh_client.os_type != 'windows':
+                extra['warning'] = ("This file has Windows (CRLF) line endings and was uploaded unchanged to a "
+                                    "non-Windows host, where a script or config file with CRLF often fails. "
+                                    "If that is not intended, upload it again with line_endings='lf'.")
         if direction == 'upload':
             # For upload with sudo, we need to use a different approach
             if use_sudo:
                 # Upload to a temporary location first
                 temp_remote_path = f"/tmp/ssh_transfer_{os.path.basename(remote_path)}_{int(time.time())}"
                 report_progress(stage='uploading file')
-                mcp.ssh_client.put(local_path, temp_remote_path)
+                mcp.ssh_client.put(upload_source, temp_remote_path)
                 
                 # Then move it to the final location with sudo
                 move_cmd = f"mv {shlex.quote(temp_remote_path)} {shlex.quote(remote_path)}"
@@ -2940,7 +3004,7 @@ async def ssh_file_transfer(
                 operation = f"Uploaded {local_path} to {remote_path} with sudo"
             else:
                 report_progress(stage='uploading file')
-                mcp.ssh_client.put(local_path, remote_path)
+                mcp.ssh_client.put(upload_source, remote_path)
                 operation = f"Uploaded {local_path} to {remote_path}"
         else:  # download
             # For download with sudo, we need to use a different approach
@@ -2968,17 +3032,31 @@ async def ssh_file_transfer(
                 mcp.ssh_client.get(remote_path, local_path)
                 operation = f"Downloaded {remote_path} to {local_path}"
 
+            if line_endings != 'keep':
+                if line_endings_mod.sniff(local_path) == 'binary':
+                    extra['line_endings_note'] = "binary file: transferred unchanged, line endings not converted"
+                else:
+                    extra['line_endings'] = line_endings
+                    extra['line_endings_converted'] = line_endings_mod.convert_file(local_path, local_path, line_endings)
+
         return {
             'operation': operation,
             'success': True,
             'local_path': local_path,
             'remote_path': remote_path,
             'sudo': use_sudo,
+            **extra,
             'connection': _connection_metadata()
         }
     except Exception as e:
         logger.error(f"File transfer failed: {e}")
         raise
+    finally:
+        if converted_copy:
+            try:
+                os.remove(converted_copy)
+            except OSError:
+                pass
 
 
 @ssh_tool()
@@ -3017,6 +3095,8 @@ async def ssh_dir_transfer(
         - payload_bytes: total size of the transferred files
         - archive_bytes: size of the compressed archive actually sent
         - bytes_transferred: same as archive_bytes (kept for compatibility)
+        - warning, crlf_text_files: only on an upload to a Linux/macOS host that included
+          text files with Windows (CRLF) line endings; they are transferred unchanged
 
     Args:
         direction: 'upload' (local to remote) or 'download' (remote to local)
@@ -3034,6 +3114,16 @@ async def ssh_dir_transfer(
             remote_path=remote_path,
             sudo=use_sudo
         )
+        if direction == 'upload' and mcp.ssh_client.os_type != 'windows' and os.path.isdir(local_path):
+            count, examples, partial = line_endings_mod.count_crlf_text_files(local_path)
+            if count:
+                result['crlf_text_files'] = count
+                result['warning'] = (
+                    f"{'At least ' if partial else ''}{count} uploaded text file(s) have Windows (CRLF) line "
+                    f"endings (e.g. {', '.join(examples)}) and were transferred unchanged to a non-Windows "
+                    f"host, where scripts and config files with CRLF often fail. This tool does not convert; "
+                    f"fix them on the host (e.g. sed -i 's/\\r$//' <file>) or upload single files with "
+                    f"ssh_file_transfer(line_endings='lf').")
         result['connection'] = _connection_metadata()
         return result
     except Exception as e:

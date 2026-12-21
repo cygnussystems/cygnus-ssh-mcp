@@ -126,11 +126,18 @@ return `in_progress`; poll it with `ssh_cmd_check_status`.
 computer.
 
 - `ssh_file_transfer(direction="upload"|"download", local_path, remote_path, use_sudo)` - one file over SFTP. Both paths are file paths, not directories.
+  - Uploading a script or config file from a Windows machine to Linux/macOS: add
+    `line_endings="lf"` (server 1.7.2+). Without it a CRLF file arrives as it is
+    and the result has a `warning`; a script then fails with "bad interpreter" or
+    `\r: command not found`. Binary files are never converted.
 - `ssh_dir_transfer(direction, local_path, remote_path, use_sudo)` - a folder, sent as one archive (tar.gz, or zip for Windows hosts).
   - upload: the **contents** of `local_path` land directly in `remote_path`.
   - download: the remote folder itself lands **inside** `local_path`
     (`/srv/proj` -> `local_path/proj`).
   - Check `files_location` in the result.
+  - It does not convert line endings. If the result has a `warning` about CRLF
+    text files, fix those files on the host or upload them singly with
+    `line_endings="lf"`.
 
 Large transfers return `in_progress` with a `handle_id`; poll with
 `ssh_cmd_check_status` for `progress.percent`.

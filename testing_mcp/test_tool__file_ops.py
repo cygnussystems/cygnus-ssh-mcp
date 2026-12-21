@@ -848,3 +848,51 @@ async def test_ssh_file_read(mcp_test_environment):
             await disconnect_ssh(client)
 
     print_test_footer()
+
+
+@pytest.mark.asyncio
+async def test_ssh_file_transfer_line_endings(mcp_test_environment):
+    """A CRLF file uploaded with line_endings='lf' arrives with LF on the host (checked by
+    downloading its bytes back); without the option it arrives unchanged, with a warning on
+    a non-Windows host. 1.7.2."""
+    print_test_header("Testing 'ssh_file_transfer' line_endings")
+    crlf = b"#!/bin/sh\r\necho one\r\necho two\r\n"
+    remote_path = f"{TEST_WORKSPACE}{PATH_SEP}ssh_test_line_endings.sh"
+    local_dir = tempfile.mkdtemp()
+    local_path = os.path.join(local_dir, "up.sh")
+    back_path = os.path.join(local_dir, "back.sh")
+    with open(local_path, 'wb') as f:
+        f.write(crlf)
+
+    async with Client(mcp) as client:
+        try:
+            assert await make_connection(client), "Failed to establish SSH connection"
+
+            async def roundtrip(extra):
+                up = json.loads(extract_result_text(await client.call_tool("ssh_file_transfer", {
+                    "direction": "upload", "local_path": local_path, "remote_path": remote_path, **extra})))
+                assert up['success'], up
+                await client.call_tool("ssh_file_transfer", {
+                    "direction": "download", "local_path": back_path, "remote_path": remote_path})
+                with open(back_path, 'rb') as f:
+                    return up, f.read()
+
+            up, on_host = await roundtrip({"line_endings": "lf"})
+            assert on_host == crlf.replace(b"\r\n", b"\n"), on_host
+            assert up['line_endings'] == 'lf' and up['line_endings_converted'] == 3, up
+            assert 'warning' not in up
+
+            up, on_host = await roundtrip({})
+            assert on_host == crlf, on_host
+            assert ('warning' in up) == (not IS_WINDOWS), up
+
+            with open(local_path, 'rb') as f:
+                assert f.read() == crlf, "the local file must never be changed by an upload"
+        finally:
+            await client.call_tool("ssh_cmd_run", {"command": cleanup_command(remote_path), "io_timeout": 10.0})
+            await disconnect_ssh(client)
+            for p in (local_path, back_path):
+                if os.path.exists(p):
+                    os.remove(p)
+            os.rmdir(local_dir)
+    print_test_footer()

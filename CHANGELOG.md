@@ -1,5 +1,47 @@
 # Changelog
 
+## 1.7.2 - 2026-12-21
+
+Fixes and small additions from a five-week field report: one admin project, 440 calls.
+
+### Fixed
+
+- **A connect that fails no longer blames another host.** With a connection open,
+  `ssh_conn_connect` to an unreachable host answered "CONNECTION_LOST: the SSH
+  connection to <the previous host> is gone - reconnect to <the previous host>". It now
+  reports the failed connect, names the host it was for, and says that the previous
+  connection was closed and nothing is open.
+- **A `keyfile` setting that is not a file is caught, and its value is never shown.** A
+  value in the hosts file that was not a key path was handed to the SSH library and came
+  back in the error text - a problem when a password had been typed into the wrong
+  field. The server now checks that `keyfile` is an existing file before connecting (an
+  open connection stays open), and `ssh_conn_add_host` and `ssh_host_update` refuse a
+  key file that does not exist.
+- **A call with wrong parameter names never repeats the values that were sent.** The
+  validation error used to quote the arguments, which for `ssh_conn_add_host` could
+  include a password.
+
+### New
+
+- **`line_endings` on `ssh_file_transfer`**: `"lf"` or `"crlf"` converts a text file on
+  the way; the default `"keep"` transfers it unchanged. A file edited on Windows no
+  longer needs a `sed` on the host after every upload. Binary files are never converted.
+- **A warning when CRLF text goes to a Linux or macOS host unchanged**, from
+  `ssh_file_transfer` and `ssh_dir_transfer` (which also counts the files).
+
+### Changed
+
+- **Parameter names a model guesses are understood.** `host_alias` or `host` for
+  `host_name`, `username` for `user`, `hostname` for `host`, `key_path` for `keyfile`,
+  `cmd` for `command`, `sudo` for `use_sudo`, `file_path` for `path` and the like are
+  accepted when only one parameter of that tool can be meant. The tools' schemas are
+  unchanged. A name that can't be resolved gets an error that lists the tool's real
+  parameters; `timeout` on `ssh_cmd_run` gets an explanation of its three timeouts.
+
+### Testing
+
+- 28 new unit tests (216 in all), each checked to fail on 1.7.1 where it covers a fix.
+
 ## 1.7.1 - 2026-12-20
 
 Fixes from the first test of the Agent Skill with fresh agents.

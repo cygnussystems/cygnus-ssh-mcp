@@ -452,8 +452,17 @@ Transfer files between local and remote.
 | `local_path` | str | Yes | - | Local file path |
 | `remote_path` | str | Yes | - | Remote file path |
 | `use_sudo` | bool | No | False | Use sudo for remote operations |
+| `line_endings` | str | No | "keep" | `"keep"`: transfer the bytes unchanged. `"lf"`: convert to Unix line endings. `"crlf"`: convert to Windows line endings. Only text files are converted |
 
-**Returns:** Transfer status dictionary
+**Returns:** Transfer status dictionary. With `line_endings` set it also has
+`line_endings` and `line_endings_converted` (how many line endings changed), or
+`line_endings_note` for a binary file, which is transferred unchanged.
+
+A text file with Windows (CRLF) line endings uploaded to a Linux or macOS host with
+`"keep"` arrives unchanged and the result carries a `warning`: a shell script or config
+file with CRLF often fails there. Pass `line_endings="lf"` when uploading such a file from
+a Windows machine. `ssh_dir_transfer` does not convert; on such an upload its result has
+`crlf_text_files` (the count) and a `warning`.
 
 ---
 
