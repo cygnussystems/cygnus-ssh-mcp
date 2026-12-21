@@ -55,7 +55,7 @@ class SshClient:
     def __init__(self, host, user, port=22, keyfile=None, key_passphrase=None,
                  password=None, sudo_password=None,
                  connect_timeout=10, history_limit=50, tail_keep=None,
-                 host_key_policy=None, host_key_fingerprint=None):
+                 host_key_policy=None, host_key_fingerprint=None, command_id_source=None):
         # Initialize platform detection
         self.os_type = None  # 'windows', 'linux', 'macos', or 'flex' (any other
                               # responsive POSIX kernel - see _detect_os/_create_operations)
@@ -91,7 +91,8 @@ class SshClient:
         self._busy_lock = threading.Lock()
         self.history_limit = history_limit
         self.tail_keep = tail_keep
-        self.history_manager = CommandHistoryManager(history_limit, default_tail=tail_keep)
+        self.history_manager = CommandHistoryManager(history_limit, default_tail=tail_keep,
+                                                      id_source=command_id_source)
         self._logger = logging.getLogger(f"{__name__}.SshClient")
 
         # Initialize operations after connection

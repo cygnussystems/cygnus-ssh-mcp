@@ -12,6 +12,7 @@ import functools
 import re
 import inspect
 import itertools
+import contextvars
 import threading
 from collections import OrderedDict
 from pathlib import Path
@@ -31,6 +32,7 @@ from cygnus_ssh_mcp import host_keys
 from cygnus_ssh_mcp.tool_annotations import annotations_for
 from cygnus_ssh_mcp.param_names import ParameterNameMiddleware
 from cygnus_ssh_mcp import line_endings as line_endings_mod
+from cygnus_ssh_mcp.connections import Connections, next_command_id
 from cygnus_ssh_mcp.models import SshError, CommandTimeout, CommandRuntimeTimeout, CommandFailed, SudoRequired, BusyError, CwdNotFound, OutputLimits, OperationProgress, set_current_progress, report_progress
 from cygnus_ssh_mcp.ps_encode import powershell_encoded_command
 from cygnus_ssh_mcp.ops.capability_gate import describe_capabilities
@@ -152,8 +154,6 @@ try:
     mcp = FastMCP(
         name="SSH_Management_Server"
     )
-    # Initialize ssh_client as a member variable
-    mcp.ssh_client = None
     logger.info(f"Created MCP server instance '{mcp.name}'")
 except Exception as e:
     logger.critical(f"Failed to create MCP instance: {e}", exc_info=True)
@@ -161,6 +161,10 @@ except Exception as e:
 
 
 mcp.add_middleware(ParameterNameMiddleware())
+
+# The open connections. `conns.client` is the SSH client of the host the running call
+# named - see connections.py. There is no "current host" between calls.
+conns = Connections()
 
 
 def ssh_tool():
@@ -186,14 +190,13 @@ def ssh_tool():
 # Cleanup function - will be called manually at shutdown
 async def cleanup_ssh():
     """Clean up SSH connection when server shuts down."""
-    if mcp.ssh_client:
-        logger.info("Closing SSH connection on shutdown")
+    for connection in conns.all():
+        logger.info(f"Closing SSH connection to {connection.label} on shutdown")
+        conns.remove(connection)
         try:
-            mcp.ssh_client.close()
+            connection.client.close()
         except Exception as e:
             logger.error(f"Error closing SSH connection: {e}")
-        finally:
-            mcp.ssh_client = None
     logger.info("SSH cleanup complete")
 
 # Register shutdown handler if the FastMCP version supports it
@@ -211,12 +214,12 @@ def _connection_metadata() -> dict:
     real incident where a file was written to the wrong host in a multi-host
     session with nothing in the response to catch it.
     """
-    if not mcp.ssh_client:
+    if not conns.client:
         return {'host': None, 'alias': None, 'user': None, 'cwd': None}
-    status = mcp.ssh_client.get_connection_status()
+    status = conns.client.get_connection_status()
     return {
-        'host': mcp.ssh_client.host,
-        'alias': mcp.ssh_client.alias,
+        'host': conns.client.host,
+        'alias': conns.client.alias,
         'user': status.get('user'),
         'cwd': status.get('cwd')
     }
@@ -264,7 +267,6 @@ _CONNECTION_LOST_MARKERS = (
     'winerror 10054', 'winerror 10053', 'winerror 10060', 'connection timed out',
     'no existing session', 'transport is not active',
 )
-_last_connection_loss = None   # human-readable reason, reported by later not-connected errors
 
 
 def _looks_like_connection_loss(exc):
@@ -281,11 +283,95 @@ def _looks_like_connection_loss(exc):
     return False
 
 
-def _not_connected_message():
-    message = ("No active SSH connection. Connect (or reconnect) with ssh_conn_connect(host_name=...) - see ssh_host_list for configured hosts.")
-    if _last_connection_loss:
-        message += f" (The previous connection was {_last_connection_loss}.)"
-    return message
+def _open_connections_text():
+    labels = conns.labels()
+    return ("Open connections: " + ", ".join(labels) + ".") if labels else "No connection is open."
+
+
+def _not_connected_message(host=None):
+    """For a call whose host has no open connection (never opened, closed, or lost)."""
+    if host is None:
+        return ("This call has no open SSH connection to work on (it was closed or lost). "
+                "Connect with ssh_conn_connect(host=...) - see ssh_host_list for configured "
+                "hosts. " + _open_connections_text())
+    message = (f"Not connected to {host}: nothing was run. Connect first with "
+               f"ssh_conn_connect(host='{host}'). ")
+    lost = next((reason for key, reason in conns.lost.items() if key == host), None)
+    if lost is None:
+        try:
+            lost = conns.lost.get(host_manager.resolve_host(host)[0])
+        except Exception:
+            lost = None
+    if lost:
+        message += f"(Its previous connection was {lost}.) "
+    return message + _open_connections_text()
+
+
+_HOST_DESCRIPTION = ("The connected host to act on: its alias or 'user@host' key, exactly as "
+                     "given to ssh_conn_connect. Required on every call - the server keeps "
+                     "several connections open and has no 'current' host. The host must have "
+                     "been connected with ssh_conn_connect first; ssh_conn_status() lists the "
+                     "open connections.")
+_OPTIONAL_HOST_DESCRIPTION = ("A connected host (alias or 'user@host' key). Omit for all open "
+                              "connections.")
+
+
+def _connection_for(host):
+    """The open connection a call's `host` names. Raises (and nothing runs) when it is
+    missing, unknown, or not connected - never falls back to another host."""
+    if host is None or not str(host).strip():
+        raise SshError("This tool needs `host`: the alias or 'user@host' key of the connected "
+                       "host to act on. " + _open_connections_text())
+    host = str(host).strip()
+    connection = conns.find(host)
+    if connection is not None:
+        return connection
+    try:
+        key, _config = host_manager.resolve_host(host)
+    except SshError:
+        key = None
+    if key is not None:
+        connection = conns.get(key)
+        if connection is not None:
+            return connection
+        raise SshError(_not_connected_message(host))
+    lowered = [c for c in conns.all() if host.lower() in ((c.alias or '').lower(), c.key.lower())]
+    if len(lowered) == 1:
+        return lowered[0]
+    raise SshError(f"Unknown host '{host}': it is not an open connection and not a configured "
+                   f"host (see ssh_host_list). Nothing was run. " + _open_connections_text())
+
+
+def _connection_for_handle(handle_id):
+    """The open connection whose command history has `handle_id` (command ids are unique
+    across connections), else None."""
+    for connection in conns.all():
+        manager = getattr(connection.client, 'history_manager', None)
+        if manager is not None and handle_id in getattr(manager, '_history', {}):
+            return connection
+    return None
+
+
+def _add_host_parameter(wrapper, func, required=True):
+    """Give a wrapped tool its `host` parameter: first and required, or last and optional."""
+    sig = getattr(wrapper, '__signature__', None) or inspect.signature(func)
+    if required:
+        annotation = Annotated[str, Field(description=_HOST_DESCRIPTION)]
+        param = inspect.Parameter('host', inspect.Parameter.POSITIONAL_OR_KEYWORD, annotation=annotation)
+        params = [param, *sig.parameters.values()]
+    else:
+        annotation = Annotated[Optional[str], Field(description=_OPTIONAL_HOST_DESCRIPTION)]
+        param = inspect.Parameter('host', inspect.Parameter.KEYWORD_ONLY, default=None, annotation=annotation)
+        params = [*sig.parameters.values(), param]
+    wrapper.__signature__ = sig.replace(parameters=params)
+    wrapper.__annotations__ = {**getattr(wrapper, '__annotations__', {}), 'host': annotation}
+
+
+def _name_host(result, connection):
+    """Every remote tool's dict result says which host it ran on."""
+    if isinstance(result, dict) and 'ran_on' not in result:
+        result['ran_on'] = connection.label
+    return result
 
 
 def _keyfile_problem(keyfile):
@@ -303,42 +389,46 @@ def _keyfile_problem(keyfile):
 
 
 def _connection_label():
-    """The configured alias, else user@host - from local state only (no remote call:
+    """What the current call's host is called - from local state only (no remote call:
     this runs right after a connection failure)."""
-    client = mcp.ssh_client
-    if client is None:
-        return "the host"
-    return getattr(client, 'alias', None) or f"{client.user}@{client.host}"
+    connection = conns.current
+    return connection.label if connection is not None else "the host"
 
 
 def _connection_lost_message(label, reason):
     return (f"CONNECTION_LOST: the SSH connection to {label} is gone ({reason}). Reconnect "
-            f"with ssh_conn_connect(host_name='{label}'). If the call that failed could have "
+            f"with ssh_conn_connect(host='{label}'). If the call that failed could have "
             f"changed something on the host, check whether it took effect before running it "
-            f"again - it may have completed, partly completed, or not run at all.")
+            f"again - it may have completed, partly completed, or not run at all. Other open "
+            f"connections are not affected.")
+
+
+def _drop_connection(connection, reason):
+    """Close a dead connection and take it out of the open set, remembering why."""
+    conns.remove(connection, lost_because=f"lost at {datetime.now(UTC).isoformat()}: {reason}")
+    try:
+        connection.client.close()
+    except Exception:
+        pass
 
 
 def _handle_possible_connection_loss(exc):
-    """If `exc` is a connection failure and the link is really dead, drop the connection
-    and return a CONNECTION_LOST SshError to raise instead; otherwise return None."""
-    global _last_connection_loss
+    """If `exc` is a connection failure and the current call's link is really dead, drop
+    that connection and return a CONNECTION_LOST SshError to raise instead; otherwise
+    return None."""
     if getattr(exc, 'while_connecting', False):
         return None  # a connect that failed is not an open connection that was lost
     if not _looks_like_connection_loss(exc):
         return None
-    client = mcp.ssh_client
-    if client is not None and client.probe_alive():
+    connection = conns.current
+    if connection is None:
+        return None
+    if connection.client.probe_alive():
         return None  # a one-off failure; the connection itself is fine
-    label = _connection_label()
+    label = connection.label
     reason = str(exc).splitlines()[0][:200] if str(exc) else type(exc).__name__
-    _last_connection_loss = f"lost at {datetime.now(UTC).isoformat()}: {reason}"
     logger.warning(f"Connection to {label} lost: {reason}")
-    if client is not None and mcp.ssh_client is client:
-        try:
-            client.close()
-        except Exception:
-            pass
-        mcp.ssh_client = None
+    _drop_connection(connection, reason)
     return SshError(_connection_lost_message(label, reason))
 
 
@@ -405,8 +495,15 @@ class _Operation:
 _operation_ids = itertools.count(1_000_001)
 _operations = OrderedDict()   # id -> _Operation (every operation, capped - see operation_tool)
 _MAX_OPERATIONS_KEPT = 50
-_foreground_lock = threading.Lock()
-_foreground_op = None         # the _Operation holding _foreground_lock, if any
+
+
+class _Connecting:
+    """ssh_conn_connect has no connection to lock yet: connects take turns on this."""
+    label = 'ssh_conn_connect'
+    lock = threading.Lock()
+    foreground_op = None
+
+
 
 _SECRET_ARG_NAMES = {'password', 'sudo_password', 'key_passphrase', 'content'}
 
@@ -422,21 +519,23 @@ def _summarize_args(kwargs):
     return summary[:300]
 
 
-def _busy_message():
-    op = _foreground_op
+def _busy_message(connection):
+    op = connection.foreground_op
+    where = "a connect" if connection is _Connecting else f"an operation on {connection.label}"
     if op is None:
-        return ("busy: another operation is still running on this server. Wait a moment, "
-                "then retry.")
+        return f"busy: {where} is still running. Wait a moment, then retry."
     if op.id is None:  # a foreground ssh_cmd_run (see ssh_cmd_run)
         wait = f"within {max_foreground_wait:g}s" if max_foreground_wait else "when it finishes"
-        return (f"busy: ssh_cmd_run ({op.summary}) is still waiting in the foreground, started "
-                f"{op.start_ts.isoformat()}. It returns {wait} (handing off if still running); "
-                f"retry after that. Status tools keep working meanwhile.")
-    return (f"busy: {op.tool} ({op.summary}) is still running as handle_id={op.id}, started "
-            f"{op.start_ts.isoformat()}. Only one operation runs at a time. Poll it with "
-            f"ssh_cmd_check_status(handle_id={op.id}) and retry after it finishes - do not "
-            f"start it again. Status tools (ssh_cmd_check_status, ssh_cmd_history, "
-            f"ssh_task_status, ssh_conn_is_connected) keep working meanwhile.")
+        return (f"busy: ssh_cmd_run ({op.summary}) on {connection.label} is still waiting in the "
+                f"foreground, started {op.start_ts.isoformat()}. It returns {wait} (handing off if "
+                f"still running); retry after that. Status tools and other hosts keep working "
+                f"meanwhile.")
+    return (f"busy: {op.tool} ({op.summary}) is still running on {connection.label} as "
+            f"handle_id={op.id}, started {op.start_ts.isoformat()}. One operation runs at a time "
+            f"per host. Poll it with ssh_cmd_check_status(handle_id={op.id}) and retry after it "
+            f"finishes - do not start it again. Status tools (ssh_cmd_check_status, "
+            f"ssh_cmd_history, ssh_task_status, ssh_conn_is_connected) and other hosts keep "
+            f"working meanwhile.")
 
 
 def _remember_operation(op):
@@ -455,8 +554,9 @@ _HANDOFF_NOTE = """
     Long-running calls: if this takes longer than the server's wait cap (default 50s), it
     returns {"status": "in_progress", "handle_id": ...} instead of the result - the work keeps
     running. Get the result by polling ssh_cmd_check_status(handle_id=...), which returns this
-    tool's normal response once finished. Do not call it again meanwhile. Only one such
-    operation runs at a time; another one started meanwhile fails with a 'busy' error.
+    tool's normal response once finished. Do not call it again meanwhile. One such
+    operation runs at a time per host; another one started on the same host meanwhile fails
+    with a 'busy' error (other hosts are not affected).
 """
 
 
@@ -485,40 +585,51 @@ def _remote_dirname(path: str) -> str:
     machine's. os.path.dirname on a macOS/Linux client returned '' for 'C:\\a\\b.txt'
     (only '/' separates there), so ssh_file_write never created a Windows file's parent
     directories (found by the cross-platform matrix, macOS runner -> Windows, 2026-09-29)."""
-    is_windows = mcp.ssh_client is not None and mcp.ssh_client.os_type == 'windows'
+    is_windows = conns.client is not None and conns.client.os_type == 'windows'
     return (ntpath if is_windows else posixpath).dirname(path)
 
 
-def operation_tool(func):
-    """Run a remote tool in a worker thread, one operation at a time, handing off to
-    ssh_cmd_check_status if it takes longer than max_foreground_wait (see above)."""
+def operation_tool(func=None, *, connecting=False, host=True):
+    """Run a remote tool in a worker thread, one operation at a time per host, handing off
+    to ssh_cmd_check_status if it takes longer than max_foreground_wait (see above).
+
+    The wrapper adds the tool's required `host` parameter, looks the connection up and
+    makes it the current one for the call (see connections.py). `connecting=True` is for
+    ssh_conn_connect, which has no connection yet."""
+    if func is None:
+        return functools.partial(operation_tool, connecting=connecting, host=host)
 
     @functools.wraps(func)
     async def wrapper(*args, **kwargs):
-        global _foreground_op
-        if not _foreground_lock.acquire(blocking=False):
-            raise SshError(_busy_message())
+        connection = _Connecting if connecting else _connection_for(kwargs.pop('host', None))
+        if not connection.lock.acquire(blocking=False):
+            raise SshError(_busy_message(connection))
         op = _Operation(next(_operation_ids), func.__name__, _summarize_args(kwargs))
-        _foreground_op = op
+        op.host = None if connecting else connection.label
+        connection.foreground_op = op
         # Registered up front, so a result is still discoverable (ssh_cmd_history /
         # ssh_cmd_check_status) even if the client abandons this request early.
         _remember_operation(op)
 
         def work():
-            global _foreground_op
+            # A new thread starts with an empty context: the current connection set here
+            # is seen by this call only (and by the event loop asyncio.run starts in it).
+            if not connecting:
+                conns.enter(connection)
             set_current_progress(op.progress)
             try:
-                op.result = _check_result_for_connection_loss(asyncio.run(func(*args, **kwargs)))
+                result = _check_result_for_connection_loss(asyncio.run(func(*args, **kwargs)))
+                op.result = result if connecting else _name_host(result, connection)
             except BaseException as e:  # noqa: BLE001 - reported via the operation
                 op.error = _handle_possible_connection_loss(e) or e
             finally:
                 set_current_progress(None)
                 op.end_ts = datetime.now(UTC)
-                _foreground_op = None
-                _foreground_lock.release()
+                connection.foreground_op = None
+                connection.lock.release()
                 op.done.set()
 
-        threading.Thread(target=work, name=f"mcp-op-{op.id}", daemon=True).start()
+        threading.Thread(target=_fresh_context(work), name=f"mcp-op-{op.id}", daemon=True).start()
         finished = await asyncio.to_thread(op.done.wait, max_foreground_wait)
         if finished:
             # Not removed from the registry: a client that gave up on this request before it
@@ -535,35 +646,88 @@ def operation_tool(func):
             'handle_id': op.id,
             'tool': op.tool,
             'operation': op.summary,
+            **({'ran_on': op.host} if op.host else {}),
             'started': op.start_ts.isoformat(),
             'waited_seconds': max_foreground_wait,
             **({'progress': op.progress.snapshot()} if op.progress.snapshot() else {}),
             'next_step': (
                 f"{op.tool} is still running on the server (it was NOT cancelled). Poll "
                 f"ssh_cmd_check_status(handle_id={op.id}) - it returns this call's full result "
-                f"(or its error) once finished. Do not start it again. Other status tools keep "
-                f"working meanwhile; other operations are refused until it finishes."
+                f"(or its error) once finished. Do not start it again. Other status tools and "
+                f"other hosts keep working meanwhile; other operations on this host are refused "
+                f"until it finishes."
             ),
         }
 
     _with_dict_result(func, wrapper)
+    if not connecting and host:
+        _add_host_parameter(wrapper, func)
     wrapper.__doc__ = _doc_with_handoff_note(func.__doc__ or '')
     return wrapper
 
 
-def threaded_tool(func):
+def threaded_tool(func=None, *, by_handle=False):
     """Run a quick remote status/control tool in a worker thread - never blocked by a
-    running operation, and never blocking the event loop."""
+    running operation, and never blocking the event loop. Adds the required `host`
+    parameter; with by_handle=True the connection is found from the call's handle_id
+    instead (command ids are unique across connections)."""
+    if func is None:
+        return functools.partial(threaded_tool, by_handle=by_handle)
 
     @functools.wraps(func)
     async def wrapper(*args, **kwargs):
+        if by_handle:
+            connection = _connection_for_handle(kwargs.get('handle_id'))
+        else:
+            connection = _connection_for(kwargs.pop('host', None))
+
         def work():
+            if connection is not None:
+                conns.enter(connection)
             try:
-                return _check_result_for_connection_loss(asyncio.run(func(*args, **kwargs)))
+                result = _check_result_for_connection_loss(asyncio.run(func(*args, **kwargs)))
+                return _name_host(result, connection) if connection is not None else result
             except Exception as e:
                 raise (_handle_possible_connection_loss(e) or e)
-        return await asyncio.to_thread(work)
+        return await asyncio.to_thread(_fresh_context(work))
 
+    if not by_handle:
+        _add_host_parameter(wrapper, func)
+    return wrapper
+
+
+def _fresh_context(func):
+    """Run `func` in an empty context: asyncio.to_thread copies the caller's context, and
+    a call must never inherit another call's current connection."""
+    return lambda: contextvars.Context().run(func)
+
+
+def host_tool(func=None, *, required=True, by_handle=False):
+    """For remote tools that run on the event loop themselves (ssh_cmd_run and the
+    handle/history tools): add `host`, and make its connection current for the call.
+    required=False: the body gets `host` as given (None = all connections) and nothing is
+    made current. by_handle=True: found from handle_id, no `host` parameter."""
+    if func is None:
+        return functools.partial(host_tool, required=required, by_handle=by_handle)
+
+    @functools.wraps(func)
+    async def wrapper(*args, **kwargs):
+        if by_handle:
+            connection = _connection_for_handle(kwargs.get('handle_id'))
+        elif required:
+            connection = _connection_for(kwargs.pop('host', None))
+        else:
+            host = kwargs.get('host')
+            connection = _connection_for(host) if host else None
+        token = conns.enter(connection)
+        try:
+            result = await func(*args, **kwargs)
+            return _name_host(result, connection) if connection is not None else result
+        finally:
+            conns.leave(token)
+
+    if not by_handle and required:
+        _add_host_parameter(wrapper, func)
     return wrapper
 
 
@@ -636,43 +800,45 @@ async def list_tools() -> list:
 
 
 @ssh_tool()
-async def ssh_conn_is_connected() -> bool:
+async def ssh_conn_is_connected(
+    host: Annotated[str, Field(description="The host to check: its alias or 'user@host' key")]
+) -> bool:
     """
-    Check whether there is a WORKING SSH connection - a real round trip to the host (a
-    few milliseconds normally, at most ~5s), not just a cached flag. A connection that
-    died while idle (e.g. dropped by a firewall overnight) is detected, dropped, and
-    reported as False.
+    Check whether there is a WORKING SSH connection to `host` - a real round trip to the
+    host (a few milliseconds normally, at most ~5s), not just a cached flag. A connection
+    that died while idle (e.g. dropped by a firewall overnight) is detected, dropped, and
+    reported as False. A host that was never connected is False too.
 
     Returns:
-        bool: True if the connection works, False otherwise - then reconnect with
-        ssh_conn_connect(host_name=...).
+        bool: True if the connection works, False otherwise - then (re)connect with
+        ssh_conn_connect(host=...). ssh_conn_status() lists all open connections.
     """
-    global _last_connection_loss
-    client = mcp.ssh_client
-    if client is None:
+    try:
+        connection = _connection_for(host)
+    except SshError:
         return False
-    if await asyncio.to_thread(client.probe_alive):
+    if await asyncio.to_thread(connection.client.probe_alive):
         return True
-    label = _connection_label()
-    _last_connection_loss = f"lost at {datetime.now(UTC).isoformat()}: liveness check failed"
-    logger.warning(f"Connection to {label} failed its liveness check - dropping it")
-    if mcp.ssh_client is client:
-        try:
-            client.close()
-        except Exception:
-            pass
-        mcp.ssh_client = None
+    logger.warning(f"Connection to {connection.label} failed its liveness check - dropping it")
+    _drop_connection(connection, "liveness check failed")
     return False
 
 
 @ssh_tool()
-@operation_tool
+@operation_tool(connecting=True)
 async def ssh_conn_connect(
-    host_name: Annotated[str, Field(description="The 'user@hostname' identifier or alias of a pre-configured host")]
+    host: Annotated[str, Field(description="The alias or 'user@hostname' key of a pre-configured host (see ssh_host_list)")]
 ) -> dict:
     """
-    Establish an SSH connection using a pre-configured host.
-    The host can be specified by its 'user@hostname' key or by its alias.
+    Open an SSH connection to a pre-configured host, given by its alias or its
+    'user@hostname' key. Connections to other hosts STAY OPEN: connect to each host you
+    need once, then pass `host` on every other tool call to say which one it is for.
+    Nothing can run on a host before it has been connected here. ssh_conn_status() lists
+    the open connections; ssh_host_disconnect closes one or all.
+
+    Connecting to a host that is already connected (and alive) returns its information
+    again with `already_connected: true` - it does not reconnect. At most 8 connections
+    are open at a time.
 
     Beyond the three fully-supported platforms (Linux, macOS, Windows), any
     other SSH target that responds to a basic shell command connects too,
@@ -697,10 +863,22 @@ async def ssh_conn_connect(
         None on macOS), while `system.os_version` is the human-readable version string
         reported by the OS itself (e.g. '12 (bookworm)', '14.8.9').
     """
-    previous = None
+    host_name = host
     try:
         # Try to resolve the host by key or alias
         resolved_key, host_config = host_manager.resolve_host(host_name)
+
+        already_connected = False
+        existing = conns.get(resolved_key)
+        if existing is not None:
+            if existing.client.probe_alive():
+                already_connected = True
+            else:
+                _drop_connection(existing, "found dead when connecting again")
+        if not already_connected and len(conns) >= conns.MAX_OPEN:
+            raise SshError(f"Can't connect to {host_name}: {conns.MAX_OPEN} connections are open, "
+                           f"which is the limit. Close one with ssh_host_disconnect(host=...) "
+                           f"first. " + _open_connections_text())
             
         # Expand ~ in keyfile path if present
         keyfile = host_config.get('keyfile')
@@ -709,43 +887,43 @@ async def ssh_conn_connect(
             if problem:
                 raise SshError(f"Can't connect to {host_name}: {problem}. Correct it with "
                                f"ssh_host_update(host_name='{host_name}', keyfile='<path>'). "
-                               f"Nothing was changed; any open connection is still open.")
+                               f"Nothing was changed.")
             keyfile = os.path.expanduser(keyfile)
 
-        if mcp.ssh_client:
-            previous = _connection_label()
-            logger.warning("Closing existing SSH connection")
-            old_client, mcp.ssh_client = mcp.ssh_client, None
-            old_client.close()
-
-        mcp.ssh_client = SshClient(
-            host=host_config['parsed_host'],
-            user=host_config['parsed_user'],
-            password=host_config.get('password'),
-            keyfile=keyfile,
-            key_passphrase=host_config.get('key_passphrase'),
-            port=host_config['port'],
-            sudo_password=host_config.get('sudo_password') or host_config.get('password'),
-            host_key_policy=host_config.get('host_key_policy'),
-            host_key_fingerprint=host_config.get('host_key_fingerprint'),
-        )
-        mcp.ssh_client.alias = host_config.get('alias')
+        if already_connected:
+            conns.enter(existing)
+        else:
+            client = SshClient(
+                host=host_config['parsed_host'],
+                user=host_config['parsed_user'],
+                password=host_config.get('password'),
+                keyfile=keyfile,
+                key_passphrase=host_config.get('key_passphrase'),
+                port=host_config['port'],
+                sudo_password=host_config.get('sudo_password') or host_config.get('password'),
+                host_key_policy=host_config.get('host_key_policy'),
+                host_key_fingerprint=host_config.get('host_key_fingerprint'),
+                command_id_source=next_command_id,
+            )
+            client.alias = host_config.get('alias')
+            # From here on this call works on the new connection, like any other tool call
+            conns.enter(conns.add(resolved_key, client, host_config.get('alias')))
 
         # Get current working directory (use OS-appropriate command)
-        if mcp.ssh_client.os_type == 'windows':
-            cwd_result = mcp.ssh_client.run("cd", origin='connection_probe', parent_tool='ssh_conn_connect')
+        if conns.client.os_type == 'windows':
+            cwd_result = conns.client.run("cd", origin='connection_probe', parent_tool='ssh_conn_connect')
         else:
-            cwd_result = mcp.ssh_client.run("pwd", origin='connection_probe', parent_tool='ssh_conn_connect')
+            cwd_result = conns.client.run("pwd", origin='connection_probe', parent_tool='ssh_conn_connect')
         cwd = cwd_result.get_full_output().strip() if cwd_result.exit_code == 0 else "Unknown"
 
         # Update the connection status with the current working directory
-        mcp.ssh_client.update_connection_status(force=True, parent_tool='ssh_conn_connect')
+        conns.client.update_connection_status(force=True, parent_tool='ssh_conn_connect')
 
         # Get detailed system information
-        status = mcp.ssh_client.get_connection_status(parent_tool='ssh_conn_connect')
+        status = conns.client.get_connection_status(parent_tool='ssh_conn_connect')
         # Update the cwd in the connection status
         status['cwd'] = cwd
-        system_info = mcp.ssh_client.full_status(parent_tool='ssh_conn_connect')
+        system_info = conns.client.full_status(parent_tool='ssh_conn_connect')
         
         result = {
             'status': 'success',
@@ -758,10 +936,14 @@ async def ssh_conn_connect(
             'connection': status,
             'system': system_info
         }
+        # What to pass as `host` on every other tool call for this machine
+        result['use_as_host'] = conns.current.label
+        result['already_connected'] = already_connected
+        result['open_connections'] = conns.labels()
 
         # Add elevation note for Windows
         if status.get('os_type') == 'windows':
-            is_elevated = getattr(mcp.ssh_client, '_is_elevated', False)
+            is_elevated = getattr(conns.client, '_is_elevated', False)
             result['elevation_note'] = (
                 "Windows elevation: use_sudo=True requires an Administrator session. "
                 "Unlike Linux/macOS, Windows cannot elevate on-demand. "
@@ -771,14 +953,14 @@ async def ssh_conn_connect(
         # Report probed capabilities for 'linux'/'flex' targets, so gaps are
         # visible upfront instead of discovered by trial and error - see
         # SshClient._probe_capabilities. Empty for macOS/Windows (never probed).
-        if mcp.ssh_client.capabilities:
-            result['capabilities'] = mcp.ssh_client.capabilities
-            warnings = describe_capabilities(mcp.ssh_client.capabilities)
+        if conns.client.capabilities:
+            result['capabilities'] = conns.client.capabilities
+            warnings = describe_capabilities(conns.client.capabilities)
             if warnings:
                 result['capability_warnings'] = warnings
         if status.get('os_type') == 'flex':
             result['flex_note'] = (
-                f"This host reports an unrecognized kernel ('{mcp.ssh_client.os_subtype}') - "
+                f"This host reports an unrecognized kernel ('{conns.client.os_subtype}') - "
                 "not Linux, macOS, or Windows. Support is best-effort: Linux-style shell "
                 "commands are used, gated by the 'capabilities' probe above, so unsupported "
                 "operations fail with a clear error rather than a cryptic remote failure."
@@ -791,9 +973,9 @@ async def ssh_conn_connect(
         return result
     except Exception as e:
         logger.error(f"Failed to connect to {host_name}: {e}")
-        if previous and mcp.ssh_client is None and type(e) is SshError:
-            e = SshError(f"{e} (connecting to {host_name}). The previous connection, to "
-                         f"{previous}, was closed first: no connection is open now.")
+        if type(e) is SshError and str(host_name) not in str(e):
+            e = SshError(f"{e} (connecting to {host_name}). Other open connections are not "
+                         f"affected. " + _open_connections_text())
         e.while_connecting = True
         raise e
 
@@ -1087,26 +1269,54 @@ async def ssh_host_update(
     }
 
 
+def _connection_summary(connection):
+    client = connection.client
+    op = connection.foreground_op
+    return {
+        'host': connection.label,          # what to pass as `host`
+        'key': connection.key,
+        'alias': connection.alias,
+        'user': getattr(client, 'user', None),
+        'address': getattr(client, 'host', None),
+        'os_type': getattr(client, 'os_type', None),
+        'connected_since': connection.opened.isoformat(),
+        'busy': None if op is None else (op.tool if op.id is not None else 'ssh_cmd_run'),
+    }
+
+
 @ssh_tool()
-@operation_tool
-async def ssh_conn_status() -> dict:
+async def ssh_conn_status(
+    host: Annotated[Optional[str], Field(description="A connected host (alias or 'user@host' key) for its details. Omit to list every open connection.")] = None
+) -> dict:
     """
-    Get essential SSH connection status information.
-    
+    Which SSH connections are open. Without `host`: the list of open connections - use
+    it whenever you are unsure what is connected or what to pass as `host`. With `host`:
+    that connection's user, working directory and OS type (one round trip to the host).
+
     Returns:
-        Dictionary containing basic connection status (user, working directory, OS type)
+        Without host: `{'connections': [{'host' (the value to pass as `host`), 'key',
+        'alias', 'user', 'address', 'os_type', 'connected_since', 'busy' (the tool running
+        an operation there, or null)}, ...], 'count'}`. This list comes from local state:
+        ssh_conn_is_connected(host) checks that a connection really works.
+        With host: `{'user', 'host', 'os_type', 'current_directory', 'connected': True,
+        'ran_on'}`; an error if that host is not connected.
     """
-    if not mcp.ssh_client:
-        raise SshError(_not_connected_message())
-        
+    if host is None or not str(host).strip():
+        connections = [_connection_summary(c) for c in conns.all()]
+        return {'connections': connections, 'count': len(connections)}
+    return await _conn_status_of(host=host)
+
+
+@threaded_tool
+async def _conn_status_of() -> dict:
     try:
-        status = mcp.ssh_client.get_connection_status(parent_tool='ssh_conn_status')
+        status = conns.client.get_connection_status(parent_tool='ssh_conn_status')
 
         # Get current working directory (use OS-appropriate command)
-        if mcp.ssh_client.os_type == 'windows':
-            cwd_result = mcp.ssh_client.run("cd", origin='connection_probe', parent_tool='ssh_conn_status')
+        if conns.client.os_type == 'windows':
+            cwd_result = conns.client.run("cd", origin='connection_probe', parent_tool='ssh_conn_status')
         else:
-            cwd_result = mcp.ssh_client.run("pwd", origin='connection_probe', parent_tool='ssh_conn_status')
+            cwd_result = conns.client.run("pwd", origin='connection_probe', parent_tool='ssh_conn_status')
         cwd = cwd_result.get_full_output().strip() if cwd_result.exit_code == 0 else "Unknown"
 
         return {
@@ -1135,19 +1345,19 @@ async def ssh_conn_host_info() -> dict:
         'capability_warnings' (plain-English list of confirmed gaps) - see
         ssh_conn_connect's docstring for what these mean.
     """
-    if not mcp.ssh_client:
+    if not conns.client:
         raise SshError(_not_connected_message())
 
     try:
-        status = mcp.ssh_client.get_connection_status(parent_tool='ssh_conn_host_info')
-        system_info = mcp.ssh_client.full_status(parent_tool='ssh_conn_host_info')
+        status = conns.client.get_connection_status(parent_tool='ssh_conn_host_info')
+        system_info = conns.client.full_status(parent_tool='ssh_conn_host_info')
         result = {
             'connection': status,
             'system': system_info
         }
-        if mcp.ssh_client.capabilities:
-            result['capabilities'] = mcp.ssh_client.capabilities
-            warnings = describe_capabilities(mcp.ssh_client.capabilities)
+        if conns.client.capabilities:
+            result['capabilities'] = conns.client.capabilities
+            warnings = describe_capabilities(conns.client.capabilities)
             if warnings:
                 result['capability_warnings'] = warnings
         return result
@@ -1305,46 +1515,47 @@ async def ssh_host_remove(
         raise
 
 @ssh_tool()
-@operation_tool
-async def ssh_host_disconnect() -> dict:
+async def ssh_host_disconnect(
+    host: Annotated[Optional[str], Field(description="The connected host to disconnect (alias or 'user@host' key). Omit to close ALL open connections.")] = None
+) -> dict:
     """
-    Disconnect the current SSH connection if one exists.
-    
-    Use this when you want to explicitly close the current SSH connection
-    before connecting to a different host or when you're done with SSH operations.
-    
+    Close the SSH connection to one host, or to all hosts when `host` is omitted.
+    Other connections stay open. A command still running on a closed connection keeps
+    running on the host, but its output is no longer collected.
+
     Returns:
-        Dictionary with disconnection status
+        `{'status': 'success', 'was_connected', 'disconnected_from': [labels],
+        'still_open': [labels], 'message'}`; `was_connected` is False when there was
+        nothing to close. `{'status': 'error', 'error'}` if `host` is unknown.
     """
-    try:
-        if mcp.ssh_client is None:
-            logger.info("No active SSH connection to disconnect")
-            return {
-                'status': 'success',
-                'message': "No active SSH connection to disconnect",
-                'was_connected': False
-            }
-            
-        logger.info("Disconnecting active SSH connection")
-        host = mcp.ssh_client.get_connection_status(parent_tool='ssh_host_disconnect').get('host', 'unknown')
-        user = mcp.ssh_client.get_connection_status(parent_tool='ssh_host_disconnect').get('user', 'unknown')
-        
-        mcp.ssh_client.close()
-        mcp.ssh_client = None
-        
-        return {
-            'status': 'success',
-            'message': f"Successfully disconnected from {user}@{host}",
-            'was_connected': True,
-            'disconnected_from': f"{user}@{host}"
-        }
-    except Exception as e:
-        logger.error(f"Failed to disconnect SSH connection: {e}")
-        return {
-            'status': 'error',
-            'error': str(e),
-            'was_connected': mcp.ssh_client is not None
-        }
+    if host is None or not str(host).strip():
+        targets = conns.all()
+    else:
+        try:
+            targets = [_connection_for(host)]
+        except SshError as e:
+            if str(e).startswith("Not connected"):
+                targets = []
+            else:
+                return {'status': 'error', 'error': str(e), 'still_open': conns.labels()}
+    closed = []
+    for connection in targets:
+        logger.info(f"Disconnecting from {connection.label}")
+        conns.remove(connection)
+        try:
+            await asyncio.to_thread(connection.client.close)
+        except Exception as e:
+            logger.error(f"Error closing the connection to {connection.label}: {e}")
+        closed.append(connection.label)
+    return {
+        'status': 'success',
+        'message': (f"Disconnected from {', '.join(closed)}" if closed
+                    else "No open SSH connection to disconnect"),
+        'was_connected': bool(closed),
+        'disconnected_from': closed,
+        'still_open': conns.labels(),
+    }
+
 
 @ssh_tool()
 @operation_tool
@@ -1373,13 +1584,13 @@ async def ssh_conn_verify_sudo() -> dict:
         - requires_password (bool): True if sudo works but needs a password (always
           False on Windows)
     """
-    if not mcp.ssh_client:
+    if not conns.client:
         raise SshError(_not_connected_message())
 
     try:
         # Windows: Check elevation status
-        if mcp.ssh_client.os_type == 'windows':
-            is_elevated = getattr(mcp.ssh_client, '_is_elevated', False)
+        if conns.client.os_type == 'windows':
+            is_elevated = getattr(conns.client, '_is_elevated', False)
             return {
                 "available": is_elevated,
                 "passwordless": is_elevated,  # Elevated sessions don't need password
@@ -1391,7 +1602,7 @@ async def ssh_conn_verify_sudo() -> dict:
         passwordless = False
         try:
             # Use -n flag to prevent sudo from asking for a password
-            result = mcp.ssh_client.run("sudo -n true", io_timeout=5.0,
+            result = conns.client.run("sudo -n true", io_timeout=5.0,
                                          origin='sudo_probe', parent_tool='ssh_conn_verify_sudo')
             if result.exit_code == 0:
                 passwordless = True
@@ -1403,10 +1614,10 @@ async def ssh_conn_verify_sudo() -> dict:
         requires_password = False
         if not passwordless:
             # First check if we have a sudo password configured
-            if mcp.ssh_client.sudo_password:
+            if conns.client.sudo_password:
                 try:
                     # This will use the sudo password via the _handle_sudo method
-                    result = mcp.ssh_client.run("true", sudo=True, io_timeout=5.0,
+                    result = conns.client.run("true", sudo=True, io_timeout=5.0,
                                                  origin='sudo_probe', parent_tool='ssh_conn_verify_sudo')
                     if result.exit_code == 0:
                         requires_password = True
@@ -1419,7 +1630,7 @@ async def ssh_conn_verify_sudo() -> dict:
                 try:
                     # Run a command that checks if the user is in sudoers file
                     # This won't actually execute sudo but just checks if the user is in sudoers
-                    result = mcp.ssh_client.run("sudo -l -U $(whoami) | grep -q '(ALL'", io_timeout=5.0,
+                    result = conns.client.run("sudo -l -U $(whoami) | grep -q '(ALL'", io_timeout=5.0,
                                                  origin='sudo_probe', parent_tool='ssh_conn_verify_sudo')
                     requires_password = result.exit_code == 0
                 except Exception as e:
@@ -1427,7 +1638,7 @@ async def ssh_conn_verify_sudo() -> dict:
 
                     # Try another approach - check if user is in sudo group
                     try:
-                        result = mcp.ssh_client.run("groups | grep -q '\\bsudo\\b'", io_timeout=5.0,
+                        result = conns.client.run("groups | grep -q '\\bsudo\\b'", io_timeout=5.0,
                                                      origin='sudo_probe', parent_tool='ssh_conn_verify_sudo')
                         requires_password = result.exit_code == 0
                     except Exception as e2:
@@ -1441,8 +1652,8 @@ async def ssh_conn_verify_sudo() -> dict:
         }
         # No sudo binary at all (routers, minimal systems): say so, and tell a root login
         # that it doesn't need sudo - all-false alone reads as "you can't do admin work".
-        if not result["available"] and mcp.ssh_client.capabilities.get('sudo') is False:
-            result["note"] = mcp.ssh_client.run_ops._no_sudo_message()
+        if not result["available"] and conns.client.capabilities.get('sudo') is False:
+            result["note"] = conns.client.run_ops._no_sudo_message()
         return result
     except Exception as e:
         logger.error(f"Failed to verify sudo access: {e}")
@@ -1479,18 +1690,18 @@ async def ssh_task_status(
         - 'error': the liveness check itself failed (e.g. connection issue) - this
           does NOT mean the process exited, just that its status is unknown.
     """
-    if not mcp.ssh_client:
+    if not conns.client:
         raise SshError(_not_connected_message())
         
     try:
-        status = mcp.ssh_client.task_status(pid)
+        status = conns.client.task_status(pid)
         waited = 0.0
         if wait_seconds:
             budget = min(wait_seconds, max_foreground_wait) if max_foreground_wait else wait_seconds
             started = time.monotonic()
             while status == 'running' and (time.monotonic() - started) < budget:
                 await asyncio.sleep(min(2.0, max(0.1, budget - (time.monotonic() - started))))
-                status = mcp.ssh_client.task_status(pid)
+                status = conns.client.task_status(pid)
             waited = round(time.monotonic() - started, 1)
         result = {
             'pid': pid,
@@ -1501,7 +1712,7 @@ async def ssh_task_status(
         if wait_seconds:
             result['waited_seconds'] = waited
         if status == 'error':
-            reason = getattr(mcp.ssh_client.task_ops, 'last_status_error', None)
+            reason = getattr(conns.client.task_ops, 'last_status_error', None)
             result['reason'] = reason or "the status check failed"
             result['next_step'] = ("This does NOT mean the task exited - its state is unknown. "
                                    "Call ssh_task_status again shortly.")
@@ -1556,12 +1767,12 @@ async def ssh_task_kill(
         was sufficient, the process was already gone, `pid` was invalid, or
         `force=False` so no fallback was ever attempted.
     """
-    if not mcp.ssh_client:
+    if not conns.client:
         raise SshError(_not_connected_message())
 
     try:
         force_kill_signal = 9 if force else None
-        result, force_kill_used = mcp.ssh_client.task_kill(pid, signal, use_sudo, force_kill_signal, wait_seconds)
+        result, force_kill_used = conns.client.task_kill(pid, signal, use_sudo, force_kill_signal, wait_seconds)
         return {
             'pid': pid,
             'result': result,
@@ -1633,6 +1844,7 @@ def _output_fields(handle, stdout_key='output', stderr_key='stderr'):
 
 
 @ssh_tool()
+@host_tool
 async def ssh_cmd_run(
         command: Annotated[str, Field(description="Command to execute on remote host")],
         io_timeout: Annotated[float, Field(description="Max seconds of SILENCE (no output) before giving up on waiting. Does NOT kill the remote command - hands off to background monitoring and returns control to you. Note a single call never blocks longer than the server's wait cap (default 50s, since most MCP clients abort tool calls at ~60s) - raising this above that only matters for how long silence is tolerated within the cap. For package installs, Docker pulls, large downloads or compilation, prefer ssh_task_launch. If hit, call ssh_cmd_check_status or ssh_cmd_output to check back rather than rerunning.")] = 60.0,
@@ -1721,7 +1933,7 @@ async def ssh_cmd_run(
           NOT block new ssh_cmd_run calls; several remote commands can be running at once.
         - 'error': unexpected failure (e.g. connection dropped).
     """
-    if not mcp.ssh_client:
+    if not conns.client:
         return {
             'status': 'error',
             'error': _not_connected_message(),
@@ -1743,26 +1955,28 @@ async def ssh_cmd_run(
         # this command finished.
         # One foreground operation at a time (see operation_tool). Held only while this
         # call waits - a command handed off at io/wait_timeout keeps running without it.
-        global _foreground_op
-        if not _foreground_lock.acquire(blocking=False):
+        connection = conns.current
+        if connection is None:
+            raise SshError(_not_connected_message())
+        if not connection.lock.acquire(blocking=False):
             return {
                 'status': 'busy',
                 'command': command,
-                'error': _busy_message(),
+                'error': _busy_message(connection),
                 'timestamp': datetime.now(UTC).isoformat()
             }
         # Owner record for other callers' busy message (id None = a foreground command)
         fg = _Operation(None, 'ssh_cmd_run', command if len(command) <= 120 else command[:117] + '...')
-        _foreground_op = fg
+        connection.foreground_op = fg
         try:
             handle = await asyncio.to_thread(
-                mcp.ssh_client.run, command, io_timeout, runtime_timeout, use_sudo,
+                conns.client.run, command, io_timeout, runtime_timeout, use_sudo,
                 cwd=cwd, wait_timeout=effective_wait
             )
         finally:
-            if _foreground_op is fg:
-                _foreground_op = None
-            _foreground_lock.release()
+            if connection.foreground_op is fg:
+                connection.foreground_op = None
+            connection.lock.release()
         return {
             'status': 'success',
             'id': handle.id,
@@ -1899,7 +2113,7 @@ async def ssh_cmd_run(
 
 
 @ssh_tool()
-@threaded_tool
+@threaded_tool(by_handle=True)
 async def ssh_cmd_kill(
     handle_id: Annotated[int, Field(description="Command handle ID to kill - the 'id' field from ssh_cmd_run's response")],
     signal: Annotated[int, Field(description="Signal to send (15=TERM, 9=KILL)", ge=1, le=15)] = 15,
@@ -1942,12 +2156,12 @@ async def ssh_cmd_kill(
         `'not_running'` case), a later `ssh_cmd_check_status` call for this same
         `handle_id` will report status `'killed'`.
     """
-    if not mcp.ssh_client:
+    if not conns.client:
         raise SshError(_not_connected_message())
         
     try:
         # Get the command handle from history
-        history = mcp.ssh_client.history()
+        history = conns.client.history()
         handle_info = next((h for h in history if h.get('id') == handle_id), None)
         
         if not handle_info:
@@ -1958,11 +2172,11 @@ async def ssh_cmd_kill(
             raise SshError(f"Command handle {handle_id} has no associated PID")
             
         # Check if the command is still running
-        status = mcp.ssh_client.task_status(pid)
+        status = conns.client.task_status(pid)
         if status != 'running':
             # Confirmed not running (e.g. runtime_timeout already killed it) - record
             # this so ssh_cmd_check_status stops reporting 'unknown_still_running'.
-            mcp.ssh_client.mark_kill_confirmed(handle_id)
+            conns.client.mark_kill_confirmed(handle_id)
             return {
                 'handle_id': handle_id,
                 'pid': pid,
@@ -1973,9 +2187,9 @@ async def ssh_cmd_kill(
 
         # Kill the process using the existing task_kill method
         force_kill_signal = 9 if force else None
-        result, force_kill_used = mcp.ssh_client.task_kill(pid, signal, False, force_kill_signal, wait_seconds)
+        result, force_kill_used = conns.client.task_kill(pid, signal, False, force_kill_signal, wait_seconds)
         if result in ('killed', 'already_exited'):
-            mcp.ssh_client.mark_kill_confirmed(handle_id)
+            conns.client.mark_kill_confirmed(handle_id)
 
         return {
             'handle_id': handle_id,
@@ -1991,6 +2205,7 @@ async def ssh_cmd_kill(
 
 
 @ssh_tool()
+@host_tool(by_handle=True)
 async def ssh_cmd_check_status(
     handle_id: Annotated[int, Field(description="Command handle ID to check status for - the 'id' returned by ssh_cmd_run, including in its io_timeout/wait_timeout response")],
     wait_seconds: Annotated[float, Field(description="Seconds to wait before checking. Clamped to the server's per-call wait cap (default 50s, since most MCP clients abort tool calls at ~60s) - the response's waited_seconds shows the wait actually applied. Short waits (1-10s) with repeated polling work best.", gt=0)] = 5.0
@@ -2056,7 +2271,7 @@ async def ssh_cmd_check_status(
         await asyncio.to_thread(op.done.wait, wait)
         return _operation_status_response(op, wait)
 
-    if not mcp.ssh_client:
+    if not conns.client:
         raise SshError(_not_connected_message())
         
     try:
@@ -2074,10 +2289,10 @@ async def ssh_cmd_check_status(
         # After waiting, try to get the command handle
         try:
             # First try to get output which will tell us if the command is still running
-            output = mcp.ssh_client.output(handle_id)
+            output = conns.client.output(handle_id)
             
             # Get the handle info for metadata
-            history = mcp.ssh_client.history()
+            history = conns.client.history()
             handle_info = next((h for h in history if h.get('id') == handle_id), None)
             
             if handle_info:
@@ -2114,7 +2329,7 @@ async def ssh_cmd_check_status(
                     live_status = None
                     if pid:
                         try:
-                            live_status = mcp.ssh_client.task_status(pid)
+                            live_status = conns.client.task_status(pid)
                         except Exception as task_status_err:
                             logger.debug(f"Live task_status check failed for pid {pid}: {task_status_err}")
                     if live_status == 'exited':
@@ -2157,7 +2372,7 @@ async def ssh_cmd_check_status(
             if isinstance(inner_e, SshError) and "No command handle" in str(inner_e):
                 # Try to check if this is a PID instead
                 try:
-                    status = mcp.ssh_client.task_status(handle_id)
+                    status = conns.client.task_status(handle_id)
                     return {
                         'pid': handle_id,
                         'waited_seconds': wait_seconds,
@@ -2190,6 +2405,7 @@ async def ssh_cmd_check_status(
 
 
 @ssh_tool()
+@host_tool(by_handle=True)
 async def ssh_cmd_output(
         handle_id: Annotated[int, Field(description="Command handle ID - the 'id' field from ssh_cmd_run's response")],
         lines: Annotated[Optional[int], Field(description="How many lines to return. Without start_line: the most recent N lines (default 50). With start_line: N lines from there (default 50).")] = None,
@@ -2221,7 +2437,7 @@ async def ssh_cmd_output(
         line counts and whether anything was dropped, use ssh_cmd_check_status
         (output_lines) or ssh_cmd_history.
     """
-    if not mcp.ssh_client:
+    if not conns.client:
         raise SshError(_not_connected_message())
 
     if handle_id in _operations:
@@ -2230,31 +2446,38 @@ async def ssh_cmd_output(
 
     try:
         if start_line is not None:
-            return mcp.ssh_client.output(handle_id, mode='chunk', start=start_line - 1,
+            return conns.client.output(handle_id, mode='chunk', start=start_line - 1,
                                          n=lines or 50, stream=stream)
-        return mcp.ssh_client.output(handle_id, lines=lines, stream=stream)
+        return conns.client.output(handle_id, lines=lines, stream=stream)
     except Exception as e:
         logger.error(f"Failed to retrieve output: {e}")
         raise
 
 
 @ssh_tool()
-async def ssh_cmd_clear_history() -> dict:
+async def ssh_cmd_clear_history(
+    host: Annotated[Optional[str], Field(description=_OPTIONAL_HOST_DESCRIPTION)] = None
+) -> dict:
     """
-    Clear the command history for the current SSH connection, including finished
-    long-running operations (ones still running stay, so they can still be polled).
-    
+    Clear the command history of one connected host, or of all open connections when
+    `host` is omitted, including finished long-running operations (ones still running
+    stay, so they can still be polled).
+
     Returns:
         Dictionary with operation status
     """
-    if not mcp.ssh_client:
+    targets = [_connection_for(host)] if host else conns.all()
+    if not targets:
         raise SshError(_not_connected_message())
-        
+    labels = {c.label for c in targets}
+
     try:
-        cleared_count = mcp.ssh_client.history_manager.clear()
+        cleared_count = sum(c.client.history_manager.clear() for c in targets)
         # Finished long-running operations are part of history too; running ones stay
         # so they can still be polled
         for op_id, op in list(_operations.items()):
+            if host and getattr(op, 'host', None) not in labels:
+                continue
             if op.done.is_set():
                 _operations.pop(op_id, None)
                 if not op.returned_directly:  # those were never shown in the history
@@ -2279,15 +2502,19 @@ async def ssh_cmd_history(
         include_internal: Annotated[bool, Field(description="Include internal/plumbing commands issued by other tools "
             "(e.g. ssh_file_write's sudo mv/chown/chmod dance, ssh_conn_connect's OS-detection probe, "
             "ssh_conn_verify_sudo's sudo check, ssh_dir_transfer's temp-archive handling). Set False to see "
-            "only commands the user directly asked for via ssh_cmd_run/ssh_task_launch.")] = True
+            "only commands the user directly asked for via ssh_cmd_run/ssh_task_launch.")] = True,
+        host: Annotated[Optional[str], Field(description=_OPTIONAL_HOST_DESCRIPTION)] = None
 ) -> list:
     """
-    Retrieve command execution history with optional output snippets.
+    Retrieve command execution history with optional output snippets - of one connected
+    host, or of all open connections merged by start time when `host` is omitted. The
+    history of a connection that was closed or lost is gone with it.
 
     Returns:
         List of dictionaries containing command history, ordered from oldest to newest by default.
         Each entry contains:
-        - id: Command handle ID
+        - host: the connection the command ran on (what to pass as `host`)
+        - id: Command handle ID (unique across all connections)
         - command: Executed command
         - exit_code: Exit status
         - start_time: Execution start timestamp
@@ -2300,15 +2527,20 @@ async def ssh_cmd_history(
         - stderr: Stderr snippet (if include_output=True) - often the more useful stream for a
           failed command; retrieved the same way ssh_cmd_output(stream='stderr') would
     """
-    if not mcp.ssh_client:
+    targets = [_connection_for(host)] if host else conns.all()
+    if not targets:
         raise SshError(_not_connected_message())
+    clients = {c.label: c.client for c in targets}
 
     try:
-        history = mcp.ssh_client.history()
+        history = [{**entry, 'host': label} for label, client in clients.items()
+                   for entry in client.history()]
         # Long-running tool operations (handed off, or still running) - see operation_tool
         # (not ones that already returned as their call's normal response)
-        history = sorted(history + [op.history_entry() for op in list(_operations.values())
-                                    if not op.returned_directly],
+        history = sorted(history + [{**op.history_entry(), 'host': getattr(op, 'host', None)}
+                                    for op in list(_operations.values())
+                                    if not op.returned_directly
+                                    and (not host or getattr(op, 'host', None) in clients)],
                          key=lambda entry: entry.get('start_ts') or '')
 
         # Filter by pattern if specified
@@ -2330,6 +2562,7 @@ async def ssh_cmd_history(
         results = []
         for entry in history:
             history_entry = {
+                'host': entry.get('host'),
                 'id': entry.get('id'),
                 'handle_id': entry.get('id'),
                 'command': entry.get('cmd'),
@@ -2342,12 +2575,13 @@ async def ssh_cmd_history(
             }
 
             if include_output:
+                entry_client = clients.get(entry.get('host'))
                 try:
-                    history_entry['output'] = mcp.ssh_client.output(entry['id'], lines=output_lines)
+                    history_entry['output'] = entry_client.output(entry['id'], lines=output_lines)
                 except Exception as e:
                     history_entry['output'] = f"Unable to retrieve output: {str(e)}"
                 try:
-                    history_entry['stderr'] = mcp.ssh_client.output(entry['id'], lines=output_lines, stream='stderr')
+                    history_entry['stderr'] = entry_client.output(entry['id'], lines=output_lines, stream='stderr')
                 except Exception as e:
                     history_entry['stderr'] = f"Unable to retrieve output: {str(e)}"
 
@@ -2399,12 +2633,12 @@ async def ssh_task_launch(
         default is `/tmp/task-<pid>.log` on Linux/macOS (both streams in one file), and
         `C:\\Windows\\Temp\\task-<pid>.log` plus `task-<pid>_err.log` on Windows.
     """
-    if not mcp.ssh_client:
+    if not conns.client:
         raise SshError(_not_connected_message())
 
     try:
         # Don't add tasks to command history
-        handle = mcp.ssh_client.launch(command, use_sudo, stdout_log, stderr_log, log_output, add_to_history=False)
+        handle = conns.client.launch(command, use_sudo, stdout_log, stderr_log, log_output, add_to_history=False)
         return {
             'command': command,
             'pid': handle.pid,
@@ -2449,11 +2683,11 @@ async def ssh_dir_mkdir(
         'connection'}` on success. Raises an exception on failure (e.g. missing
         parent directory without sudo on Linux/macOS).
     """
-    if not mcp.ssh_client:
+    if not conns.client:
         raise SshError(_not_connected_message())
         
     try:
-        mcp.ssh_client.mkdir(path, use_sudo, mode)
+        conns.client.mkdir(path, use_sudo, mode)
         return {
             'status': 'success',
             'path': path,
@@ -2490,11 +2724,11 @@ async def ssh_dir_remove(
         `recursive=False`, path not found, permission denied, etc.) rather than
         returning an error dict.
     """
-    if not mcp.ssh_client:
+    if not conns.client:
         raise SshError(_not_connected_message())
         
     try:
-        mcp.ssh_client.rmdir(path, use_sudo, recursive)
+        conns.client.rmdir(path, use_sudo, recursive)
         return {
             'status': 'success',
             'path': path,
@@ -2522,11 +2756,11 @@ async def ssh_dir_list_files_basic(
         not recursive, and no indication of which entries are files vs. directories
         (use ssh_file_stat on an entry, or ssh_dir_list_advanced, if you need that).
     """
-    if not mcp.ssh_client:
+    if not conns.client:
         raise SshError(_not_connected_message())
         
     try:
-        files = mcp.ssh_client.listdir(path)
+        files = conns.client.listdir(path)
         return files
     except Exception as e:
         logger.error(f"Failed to list directory: {e}")
@@ -2565,13 +2799,13 @@ async def ssh_file_stat(
         itself fails (permission denied, no SFTP on this host, ...), `exists` is None
         (unknown), not False, with the reason in `error`.
     """
-    if not mcp.ssh_client:
+    if not conns.client:
         raise SshError(_not_connected_message())
 
     try:
         # SshClient.stat() itself returns SFTPAttributes object from Paramiko
         # or raises an error (e.g., IOError for not found / permission denied)
-        sftp_attrs = mcp.ssh_client.stat(path)
+        sftp_attrs = conns.client.stat(path)
 
         mode_val = sftp_attrs.st_mode
         file_type = "unknown"
@@ -2643,11 +2877,11 @@ async def ssh_file_read(
         - size: Number of bytes read
         - encoding: The encoding used to decode the content
     """
-    if not mcp.ssh_client:
+    if not conns.client:
         raise SshError(_not_connected_message())
 
     try:
-        content = mcp.ssh_client.read_file(file_path, encoding, max_size)
+        content = conns.client.read_file(file_path, encoding, max_size)
         return {
             'success': True,
             'file_path': file_path,
@@ -2704,11 +2938,11 @@ async def ssh_file_find_lines_with_pattern(
         failure (e.g. file not found, permission denied), an `'error'` key is present
         instead.
     """
-    if not mcp.ssh_client:
+    if not conns.client:
         raise SshError(_not_connected_message())
         
     try:
-        return mcp.ssh_client.find_lines_with_pattern(file_path, pattern, regex, use_sudo)
+        return conns.client.find_lines_with_pattern(file_path, pattern, regex, use_sudo)
     except Exception as e:
         logger.error(f"Failed to search file: {e}")
         raise
@@ -2738,11 +2972,11 @@ async def ssh_file_get_context_around_line(
         'error': str}` - for a multi-match error, also includes `'matches'` (every
         matching line, so you can pick a more specific `match_line`).
     """
-    if not mcp.ssh_client:
+    if not conns.client:
         raise SshError(_not_connected_message())
         
     try:
-        return mcp.ssh_client.get_context_around_line(file_path, match_line, context, use_sudo)
+        return conns.client.get_context_around_line(file_path, match_line, context, use_sudo)
     except Exception as e:
         logger.error(f"Failed to get context: {e}")
         raise
@@ -2791,14 +3025,14 @@ async def ssh_file_replace_line(
     Note: To delete a line entirely, use the dedicated ssh_file_delete_line_by_content tool instead.
     To replace/insert MULTIPLE lines in one call, use ssh_file_replace_line_multi instead.
     """
-    if not mcp.ssh_client:
+    if not conns.client:
         raise SshError(_not_connected_message())
         
     try:
         # Convert the single line to a list as required by the underlying method
         new_lines = [new_line]
 
-        result = mcp.ssh_client.replace_line_by_content(file_path, match_line, new_lines, use_sudo, force)
+        result = conns.client.replace_line_by_content(file_path, match_line, new_lines, use_sudo, force)
         result['connection'] = _connection_metadata()
         return result
     except Exception as e:
@@ -2910,7 +3144,7 @@ async def ssh_file_replace_line_multi(
     }
     ```
     """
-    if not mcp.ssh_client:
+    if not conns.client:
         raise SshError(_not_connected_message())
         
     try:
@@ -2918,7 +3152,7 @@ async def ssh_file_replace_line_multi(
         parsed_new_lines = NewLinesModel.parse(new_lines)
         logger.info(f"Processed new_lines parameter: {parsed_new_lines}")
 
-        result = mcp.ssh_client.replace_line_by_content(file_path, match_line, parsed_new_lines, use_sudo, force,
+        result = conns.client.replace_line_by_content(file_path, match_line, parsed_new_lines, use_sudo, force,
                                                           parent_tool='ssh_file_replace_line_multi')
         result['connection'] = _connection_metadata()
         return result
@@ -2963,10 +3197,10 @@ async def ssh_file_transfer(
         above. Raises an exception on failure rather than returning a
         `success: False` dict.
     """
-    if not mcp.ssh_client:
+    if not conns.client:
         raise SshError(_not_connected_message())
 
-    if use_sudo and mcp.ssh_client.os_type == 'windows':
+    if use_sudo and conns.client.os_type == 'windows':
         raise SshError(
             "use_sudo is not applicable on Windows - connect as Administrator instead. "
             "This tool's sudo staging path uses Unix-only shell commands (mv/chmod/rm)."
@@ -2986,7 +3220,7 @@ async def ssh_file_transfer(
                 extra['line_endings'] = line_endings
                 extra['line_endings_converted'] = line_endings_mod.convert_file(local_path, converted_copy, line_endings)
                 upload_source = converted_copy
-            elif kind in ('crlf', 'mixed') and mcp.ssh_client.os_type != 'windows':
+            elif kind in ('crlf', 'mixed') and conns.client.os_type != 'windows':
                 extra['warning'] = ("This file has Windows (CRLF) line endings and was uploaded unchanged to a "
                                     "non-Windows host, where a script or config file with CRLF often fails. "
                                     "If that is not intended, upload it again with line_endings='lf'.")
@@ -2996,15 +3230,15 @@ async def ssh_file_transfer(
                 # Upload to a temporary location first
                 temp_remote_path = f"/tmp/ssh_transfer_{os.path.basename(remote_path)}_{int(time.time())}"
                 report_progress(stage='uploading file')
-                mcp.ssh_client.put(upload_source, temp_remote_path)
+                conns.client.put(upload_source, temp_remote_path)
                 
                 # Then move it to the final location with sudo
                 move_cmd = f"mv {shlex.quote(temp_remote_path)} {shlex.quote(remote_path)}"
-                mcp.ssh_client.run(move_cmd, sudo=True)
+                conns.client.run(move_cmd, sudo=True)
                 operation = f"Uploaded {local_path} to {remote_path} with sudo"
             else:
                 report_progress(stage='uploading file')
-                mcp.ssh_client.put(upload_source, remote_path)
+                conns.client.put(upload_source, remote_path)
                 operation = f"Uploaded {local_path} to {remote_path}"
         else:  # download
             # For download with sudo, we need to use a different approach
@@ -3012,24 +3246,24 @@ async def ssh_file_transfer(
                 # Copy to a temporary location with sudo
                 temp_remote_path = f"/tmp/ssh_transfer_{os.path.basename(remote_path)}_{int(time.time())}"
                 copy_cmd = f"cp {shlex.quote(remote_path)} {shlex.quote(temp_remote_path)}"
-                mcp.ssh_client.run(copy_cmd, sudo=True)
+                conns.client.run(copy_cmd, sudo=True)
                 
                 # Make it readable
                 chmod_cmd = f"chmod 644 {shlex.quote(temp_remote_path)}"
-                mcp.ssh_client.run(chmod_cmd, sudo=True)
+                conns.client.run(chmod_cmd, sudo=True)
                 
                 # Download from the temporary location
                 report_progress(stage='downloading file')
-                mcp.ssh_client.get(temp_remote_path, local_path)
+                conns.client.get(temp_remote_path, local_path)
                 
                 # Clean up
                 rm_cmd = f"rm -f {shlex.quote(temp_remote_path)}"
-                mcp.ssh_client.run(rm_cmd, sudo=True)
+                conns.client.run(rm_cmd, sudo=True)
                 
                 operation = f"Downloaded {remote_path} to {local_path} with sudo"
             else:
                 report_progress(stage='downloading file')
-                mcp.ssh_client.get(remote_path, local_path)
+                conns.client.get(remote_path, local_path)
                 operation = f"Downloaded {remote_path} to {local_path}"
 
             if line_endings != 'keep':
@@ -3104,17 +3338,17 @@ async def ssh_dir_transfer(
         remote_path: Remote directory path
         use_sudo: Use sudo for remote archive/extract operations (Linux/macOS only)
     """
-    if not mcp.ssh_client:
+    if not conns.client:
         raise SshError(_not_connected_message())
 
     try:
-        result = mcp.ssh_client.transfer_directory(
+        result = conns.client.transfer_directory(
             direction=direction,
             local_path=local_path,
             remote_path=remote_path,
             sudo=use_sudo
         )
-        if direction == 'upload' and mcp.ssh_client.os_type != 'windows' and os.path.isdir(local_path):
+        if direction == 'upload' and conns.client.os_type != 'windows' and os.path.isdir(local_path):
             count, examples, partial = line_endings_mod.count_crlf_text_files(local_path)
             if count:
                 result['crlf_text_files'] = count
@@ -3184,7 +3418,7 @@ async def ssh_file_insert_lines_after_match(
     }
     ```
     """
-    if not mcp.ssh_client:
+    if not conns.client:
         raise SshError(_not_connected_message())
         
     try:
@@ -3192,7 +3426,7 @@ async def ssh_file_insert_lines_after_match(
         parsed_lines_to_insert = NewLinesModel.parse(lines_to_insert)
         logger.info(f"Processed lines_to_insert parameter: {parsed_lines_to_insert}")
 
-        result = mcp.ssh_client.insert_lines_after_match(file_path, match_line, parsed_lines_to_insert, use_sudo, force)
+        result = conns.client.insert_lines_after_match(file_path, match_line, parsed_lines_to_insert, use_sudo, force)
         result['connection'] = _connection_metadata()
         return result
     except Exception as e:
@@ -3221,11 +3455,11 @@ async def ssh_file_delete_line_by_content(
         found/unreadable): `{'success': False, 'error': str}` - not a raised
         exception.
     """
-    if not mcp.ssh_client:
+    if not conns.client:
         raise SshError(_not_connected_message())
         
     try:
-        result = mcp.ssh_client.delete_line_by_content(file_path, match_line, use_sudo, force)
+        result = conns.client.delete_line_by_content(file_path, match_line, use_sudo, force)
         result['connection'] = _connection_metadata()
         return result
     except Exception as e:
@@ -3255,11 +3489,11 @@ async def ssh_file_copy(
         permission error): `{'success': False, 'error': str}` - not a raised
         exception.
     """
-    if not mcp.ssh_client:
+    if not conns.client:
         raise SshError(_not_connected_message())
         
     try:
-        result = mcp.ssh_client.copy_file(source_path, destination_path, append_timestamp, use_sudo)
+        result = conns.client.copy_file(source_path, destination_path, append_timestamp, use_sudo)
         result['connection'] = _connection_metadata()
         return result
     except Exception as e:
@@ -3295,7 +3529,7 @@ async def ssh_file_write(
         parent directory missing and `create_dirs=False`, write error):
         `{'success': False, 'file_path', 'error'}` - not a raised exception.
     """
-    if not mcp.ssh_client:
+    if not conns.client:
         raise SshError(_not_connected_message())
         
     try:
@@ -3313,7 +3547,7 @@ async def ssh_file_write(
                 if parent_dir:
                     try:
                         # Create all parent directories recursively
-                        is_windows = mcp.ssh_client.os_type == 'windows'
+                        is_windows = conns.client.os_type == 'windows'
                         if is_windows:
                             # Windows: use PowerShell New-Item with -Force (creates all parent directories)
                             ps_path = parent_dir.replace("'", "''")
@@ -3323,9 +3557,9 @@ async def ssh_file_write(
                             mkdir_cmd = f"mkdir -p {shlex.quote(parent_dir)}"
 
                         if use_sudo and not is_windows:
-                            mcp.ssh_client.run(mkdir_cmd, sudo=True, origin='tool_internal', parent_tool='ssh_file_write')
+                            conns.client.run(mkdir_cmd, sudo=True, origin='tool_internal', parent_tool='ssh_file_write')
                         else:
-                            mcp.ssh_client.run(mkdir_cmd, origin='tool_internal', parent_tool='ssh_file_write')
+                            conns.client.run(mkdir_cmd, origin='tool_internal', parent_tool='ssh_file_write')
                         logger.info(f"Created parent directories for {file_path}")
                     except Exception as e:
                         # Ignore if directory already exists
@@ -3338,7 +3572,7 @@ async def ssh_file_write(
                 if not create_dirs:
                     parent_dir = _remote_dirname(file_path)
                     try:
-                        with mcp.ssh_client.open_sftp() as sftp:
+                        with conns.client.open_sftp() as sftp:
                             sftp.stat(parent_dir)
                     except FileNotFoundError:
                         logger.error(f"Parent directory {parent_dir} does not exist and create_dirs=False")
@@ -3352,10 +3586,10 @@ async def ssh_file_write(
                 # sudo write can restore them - it used to chown every sudo-written file to
                 # the connected user, silently exposing root-only files (2026-09-28).
                 original_meta = None
-                if use_sudo and mcp.ssh_client.os_type != 'windows':
+                if use_sudo and conns.client.os_type != 'windows':
                     try:
-                        meta_cmd = mcp.ssh_client.file_ops._cmd_stat_permissions(file_path)
-                        meta = mcp.ssh_client.run(meta_cmd, sudo=True, io_timeout=15,
+                        meta_cmd = conns.client.file_ops._cmd_stat_permissions(file_path)
+                        meta = conns.client.run(meta_cmd, sudo=True, io_timeout=15,
                                                   origin='tool_internal', parent_tool='ssh_file_write')
                         parts = meta.last_nonblank().split()
                         if len(parts) == 3 and all(part.isdigit() for part in parts):
@@ -3366,7 +3600,7 @@ async def ssh_file_write(
                 if use_sudo:
                     # For sudo operations, we need to use a different approach
                     # First, create a temporary file in a location we can write to
-                    is_windows = mcp.ssh_client.os_type == 'windows'
+                    is_windows = conns.client.os_type == 'windows'
                     if is_windows:
                         # Windows: use Windows temp directory
                         base_name = ntpath.basename(file_path).replace(':', '_')
@@ -3375,7 +3609,7 @@ async def ssh_file_write(
                         remote_temp_path = f"/tmp/ssh_file_write_{posixpath.basename(file_path)}_{int(time.time())}"
 
                     # Upload to the temporary location first
-                    mcp.ssh_client.put(local_temp_path, remote_temp_path)
+                    conns.client.put(local_temp_path, remote_temp_path)
 
                     if is_windows:
                         # Windows: use PowerShell Copy-Item (use_sudo is ignored on Windows - admin already has permissions)
@@ -3383,30 +3617,30 @@ async def ssh_file_write(
                             copy_cmd = f"Copy-Item -Path '{remote_temp_path}' -Destination '{file_path}' -Force"
                         else:
                             copy_cmd = f"Get-Content -Path '{remote_temp_path}' | Add-Content -Path '{file_path}'"
-                        mcp.ssh_client.run(powershell_encoded_command(copy_cmd), origin='tool_internal', parent_tool='ssh_file_write')
+                        conns.client.run(powershell_encoded_command(copy_cmd), origin='tool_internal', parent_tool='ssh_file_write')
                         # Clean up temp file
-                        mcp.ssh_client.run(powershell_encoded_command(f"Remove-Item -Path '{remote_temp_path}' -Force -ErrorAction SilentlyContinue"),
+                        conns.client.run(powershell_encoded_command(f"Remove-Item -Path '{remote_temp_path}' -Force -ErrorAction SilentlyContinue"),
                                             origin='tool_internal', parent_tool='ssh_file_write')
                     else:
                         if not append:
                             # For overwrite with sudo, use cat with sudo redirection
                             cat_cmd = f"cat {shlex.quote(remote_temp_path)} > {shlex.quote(file_path)}"
-                            mcp.ssh_client.run(f"sh -c {shlex.quote(cat_cmd)}", sudo=True, origin='tool_internal', parent_tool='ssh_file_write')
+                            conns.client.run(f"sh -c {shlex.quote(cat_cmd)}", sudo=True, origin='tool_internal', parent_tool='ssh_file_write')
                         else:
                             # For append with sudo, use cat with sudo append redirection
                             cat_cmd = f"cat {shlex.quote(remote_temp_path)} >> {shlex.quote(file_path)}"
-                            mcp.ssh_client.run(f"sh -c {shlex.quote(cat_cmd)}", sudo=True, origin='tool_internal', parent_tool='ssh_file_write')
+                            conns.client.run(f"sh -c {shlex.quote(cat_cmd)}", sudo=True, origin='tool_internal', parent_tool='ssh_file_write')
                         # Clean up the temporary file
-                        mcp.ssh_client.run(f"rm -f {shlex.quote(remote_temp_path)}", origin='tool_internal', parent_tool='ssh_file_write')
+                        conns.client.run(f"rm -f {shlex.quote(remote_temp_path)}", origin='tool_internal', parent_tool='ssh_file_write')
                 elif not append:
                     # For overwrite without sudo, simply upload the file
-                    mcp.ssh_client.put(local_temp_path, file_path)
+                    conns.client.put(local_temp_path, file_path)
                 else:
                     # For append, we need to check if the file exists first
                     try:
                         # Check if file exists using SFTP
                         try:
-                            mcp.ssh_client.stat(file_path)
+                            conns.client.stat(file_path)
                             file_exists = True
                         except IOError:
                             file_exists = False
@@ -3423,43 +3657,43 @@ async def ssh_file_write(
                                     
                                 try:
                                     # Download existing file
-                                    mcp.ssh_client.get(file_path, combined_path)
+                                    conns.client.get(file_path, combined_path)
                                     
                                     # Append new content with Unix-style line endings
                                     with open(combined_path, 'a', newline='\n', encoding='utf-8') as f:
                                         f.write(content)
                                     
                                     # Upload combined file
-                                    mcp.ssh_client.put(combined_path, file_path)
+                                    conns.client.put(combined_path, file_path)
                                 finally:
                                     if os.path.exists(combined_path):
                                         os.unlink(combined_path)
                         else:
                             # File doesn't exist, so just create it
                             if not use_sudo:  # sudo case is handled above
-                                mcp.ssh_client.put(local_temp_path, file_path)
+                                conns.client.put(local_temp_path, file_path)
                     except Exception as e:
                         # If any error occurs during append, fall back to simple upload
                         logger.warning(f"Error during append operation, falling back to create: {e}")
                         if use_sudo:
                             # For sudo, we need to use the sudo approach
-                            is_windows = mcp.ssh_client.os_type == 'windows'
+                            is_windows = conns.client.os_type == 'windows'
                             if is_windows:
                                 base_name = ntpath.basename(file_path).replace(':', '_')
                                 remote_temp_path = f"C:\\Windows\\Temp\\ssh_file_write_{base_name}_{int(time.time())}"
-                                mcp.ssh_client.put(local_temp_path, remote_temp_path)
+                                conns.client.put(local_temp_path, remote_temp_path)
                                 copy_cmd = f"Copy-Item -Path '{remote_temp_path}' -Destination '{file_path}' -Force"
-                                mcp.ssh_client.run(powershell_encoded_command(copy_cmd), origin='tool_internal', parent_tool='ssh_file_write')
-                                mcp.ssh_client.run(powershell_encoded_command(f"Remove-Item -Path '{remote_temp_path}' -Force -ErrorAction SilentlyContinue"),
+                                conns.client.run(powershell_encoded_command(copy_cmd), origin='tool_internal', parent_tool='ssh_file_write')
+                                conns.client.run(powershell_encoded_command(f"Remove-Item -Path '{remote_temp_path}' -Force -ErrorAction SilentlyContinue"),
                                                     origin='tool_internal', parent_tool='ssh_file_write')
                             else:
                                 remote_temp_path = f"/tmp/ssh_file_write_{posixpath.basename(file_path)}_{int(time.time())}"
-                                mcp.ssh_client.put(local_temp_path, remote_temp_path)
+                                conns.client.put(local_temp_path, remote_temp_path)
                                 cat_cmd = f"cat {shlex.quote(remote_temp_path)} > {shlex.quote(file_path)}"
-                                mcp.ssh_client.run(f"sh -c {shlex.quote(cat_cmd)}", sudo=True, origin='tool_internal', parent_tool='ssh_file_write')
-                                mcp.ssh_client.run(f"rm -f {shlex.quote(remote_temp_path)}", origin='tool_internal', parent_tool='ssh_file_write')
+                                conns.client.run(f"sh -c {shlex.quote(cat_cmd)}", sudo=True, origin='tool_internal', parent_tool='ssh_file_write')
+                                conns.client.run(f"rm -f {shlex.quote(remote_temp_path)}", origin='tool_internal', parent_tool='ssh_file_write')
                         else:
-                            mcp.ssh_client.put(local_temp_path, file_path)
+                            conns.client.put(local_temp_path, file_path)
             except FileNotFoundError as e:
                 if "No such file" in str(e) and create_dirs:
                     # This is likely because the parent directory doesn't exist yet
@@ -3467,24 +3701,24 @@ async def ssh_file_write(
                     logger.warning(f"Directory creation may have failed, retrying with direct command")
                     parent_dir = _remote_dirname(file_path)
                     if parent_dir:
-                        is_windows = mcp.ssh_client.os_type == 'windows'
+                        is_windows = conns.client.os_type == 'windows'
                         if is_windows:
                             ps_path = parent_dir.replace("'", "''")
                             mkdir_cmd = powershell_encoded_command(f"New-Item -ItemType Directory -Force -Path '{ps_path}' | Out-Null")
                         else:
                             mkdir_cmd = f"mkdir -p {shlex.quote(parent_dir)}"
                         if use_sudo and not is_windows:
-                            mcp.ssh_client.run(mkdir_cmd, sudo=True, origin='tool_internal', parent_tool='ssh_file_write')
+                            conns.client.run(mkdir_cmd, sudo=True, origin='tool_internal', parent_tool='ssh_file_write')
                         else:
-                            mcp.ssh_client.run(mkdir_cmd, origin='tool_internal', parent_tool='ssh_file_write')
+                            conns.client.run(mkdir_cmd, origin='tool_internal', parent_tool='ssh_file_write')
                         logger.info(f"Created parent directories for {file_path}")
 
                         # Now try the upload again
                         if not append:
-                            mcp.ssh_client.put(local_temp_path, file_path)
+                            conns.client.put(local_temp_path, file_path)
                         else:
                             # For a new file with append=True, just create it
-                            mcp.ssh_client.put(local_temp_path, file_path)
+                            conns.client.put(local_temp_path, file_path)
                 else:
                     # If not related to directory creation or create_dirs is False, return error
                     logger.error(f"SFTP put failed: {e}")
@@ -3495,12 +3729,12 @@ async def ssh_file_write(
                     }
             
             # Set file permissions if specified (no-op on Windows, which has no chmod)
-            if mode is not None and mcp.ssh_client.os_type != 'windows':
+            if mode is not None and conns.client.os_type != 'windows':
                 chmod_cmd = f"chmod {mode:o} {shlex.quote(file_path)}"
-                mcp.ssh_client.run(chmod_cmd, sudo=use_sudo, origin='tool_internal', parent_tool='ssh_file_write')
+                conns.client.run(chmod_cmd, sudo=use_sudo, origin='tool_internal', parent_tool='ssh_file_write')
 
             # Ownership after a sudo write (not applicable on Windows)
-            if use_sudo and mcp.ssh_client.os_type != 'windows':
+            if use_sudo and conns.client.os_type != 'windows':
                 if original_meta is not None:
                     # Existing file: keep its own owner/group, and its mode unless one was given
                     perms, uid, gid = original_meta
@@ -3509,23 +3743,23 @@ async def ssh_file_write(
                         fixups.append(f"chmod {perms} {shlex.quote(file_path)}")
                     for fixup in fixups:
                         try:
-                            mcp.ssh_client.run(fixup, sudo=True, origin='tool_internal', parent_tool='ssh_file_write')
+                            conns.client.run(fixup, sudo=True, origin='tool_internal', parent_tool='ssh_file_write')
                         except Exception as e:
                             logger.warning(f"Failed to restore ownership/mode of {file_path} ({fixup}): {e}")
                 else:
                     # New file: owned by the connected user (existing, documented behavior)
-                    whoami_result = mcp.ssh_client.run("whoami", origin='tool_internal', parent_tool='ssh_file_write')
+                    whoami_result = conns.client.run("whoami", origin='tool_internal', parent_tool='ssh_file_write')
                     current_user = whoami_result.get_full_output().strip()
                     if current_user and current_user != "root":
                         chown_cmd = f"chown {current_user} {shlex.quote(file_path)}"
                         try:
-                            mcp.ssh_client.run(chown_cmd, sudo=True, origin='tool_internal', parent_tool='ssh_file_write')
+                            conns.client.run(chown_cmd, sudo=True, origin='tool_internal', parent_tool='ssh_file_write')
                         except Exception as e:
                             logger.warning(f"Failed to set ownership of {file_path}: {e}")
             
             # Get file size for reporting
             try:
-                sftp_attrs = mcp.ssh_client.stat(file_path)
+                sftp_attrs = conns.client.stat(file_path)
                 file_size = sftp_attrs.st_size
             except IOError:
                 file_size = len(content)
@@ -3533,7 +3767,7 @@ async def ssh_file_write(
             # mode is silently ignored on Windows (no chmod there - see the guard
             # above) - report None rather than echoing back a value that was never
             # actually applied, which would misleadingly look like it took effect.
-            reported_mode = f"{mode:o}" if (mode is not None and mcp.ssh_client.os_type != 'windows') else None
+            reported_mode = f"{mode:o}" if (mode is not None and conns.client.os_type != 'windows') else None
 
             return {
                 'success': True,
@@ -3576,11 +3810,11 @@ async def ssh_file_move(
         'message': str}` on failure (source not found, destination exists and
         `overwrite=False`, permission error) - not a raised exception.
     """
-    if not mcp.ssh_client:
+    if not conns.client:
         raise SshError(_not_connected_message())
 
     try:
-        result = mcp.ssh_client.safe_move_or_rename(source, destination, overwrite, use_sudo)
+        result = conns.client.safe_move_or_rename(source, destination, overwrite, use_sudo)
         result['connection'] = _connection_metadata()
         return result
     except Exception as e:
@@ -3623,13 +3857,13 @@ async def ssh_dir_search_glob(
         (`f`=file, `d`=directory, `l`=symlink) from the underlying `find`/`stat`
         output, not a spelled-out word.
     """
-    if not mcp.ssh_client:
+    if not conns.client:
         raise SshError(_not_connected_message())
         
     try:
         # Check the signature of search_files_recursive and pass only the arguments it accepts
         report_progress(stage='searching file names')
-        results = mcp.ssh_client.search_files_recursive(path, pattern, max_depth, include_dirs)
+        results = conns.client.search_files_recursive(path, pattern, max_depth, include_dirs)
         return results
     except Exception as e:
         logger.error(f"Failed to search files: {e}")
@@ -3655,12 +3889,12 @@ async def ssh_dir_calc_size(
         `{'path', 'size_bytes' (int), 'size_human' (e.g. "1.23 MB", "512.00 KB",
         "3.50 GB" - 2 decimal places, binary/1024-based units)}`.
     """
-    if not mcp.ssh_client:
+    if not conns.client:
         raise SshError(_not_connected_message())
         
     try:
         report_progress(stage='calculating size')
-        size_bytes = mcp.ssh_client.calculate_directory_size(path)
+        size_bytes = conns.client.calculate_directory_size(path)
         return {
             'path': path,
             'size_bytes': size_bytes,
@@ -3695,11 +3929,11 @@ async def ssh_dir_delete(
         (string) on failure. Also fails (with `'error'` set) if `path` is a
         recognized critical directory.
     """
-    if not mcp.ssh_client:
+    if not conns.client:
         raise SshError(_not_connected_message())
         
     try:
-        result = mcp.ssh_client.delete_directory_recursive(path, dry_run, use_sudo)
+        result = conns.client.delete_directory_recursive(path, dry_run, use_sudo)
         result['connection'] = _connection_metadata()
         return result
     except Exception as e:
@@ -3735,11 +3969,11 @@ async def ssh_dir_batch_delete_files(
         deletion) and `'error'` (string) on failure. Note the key is `deleted_files`
         here, vs. `deleted_items` on ssh_dir_delete.
     """
-    if not mcp.ssh_client:
+    if not conns.client:
         raise SshError(_not_connected_message())
         
     try:
-        result = mcp.ssh_client.batch_delete_by_pattern(path, pattern, dry_run, use_sudo)
+        result = conns.client.batch_delete_by_pattern(path, pattern, dry_run, use_sudo)
         result['connection'] = _connection_metadata()
         return result
     except Exception as e:
@@ -3780,11 +4014,11 @@ async def ssh_dir_list_advanced(
         has no Unix-style permission bits) and `group` is always `"unknown"` -
         `user` still reflects the real file owner there.
     """
-    if not mcp.ssh_client:
+    if not conns.client:
         raise SshError(_not_connected_message())
 
     try:
-        results = mcp.ssh_client.list_directory_recursive(path, max_depth, use_sudo)
+        results = conns.client.list_directory_recursive(path, max_depth, use_sudo)
         return results
     except Exception as e:
         logger.error(f"Failed to list directory: {e}")
@@ -3825,13 +4059,13 @@ async def ssh_dir_search_files_content(
         claimed for files that weren't actually searched. A missing or unreadable
         `dir_path` itself is an error.
     """
-    if not mcp.ssh_client:
+    if not conns.client:
         raise SshError(_not_connected_message())
 
     try:
         report_progress(stage='searching file contents')
-        results = mcp.ssh_client.search_file_contents(dir_path, pattern, regex, case_sensitive, use_sudo)
-        skipped = getattr(mcp.ssh_client.dir_ops, 'last_search_skipped', None) or []
+        results = conns.client.search_file_contents(dir_path, pattern, regex, case_sensitive, use_sudo)
+        skipped = getattr(conns.client.dir_ops, 'last_search_skipped', None) or []
         if skipped:
             shown = skipped[:50]
             return {
@@ -3880,12 +4114,12 @@ async def ssh_dir_copy(
         contents *after* the copy, not just the files newly copied in this call - if
         merging into a non-empty destination, these counts include pre-existing files too.
     """
-    if not mcp.ssh_client:
+    if not conns.client:
         raise SshError(_not_connected_message())
 
     try:
         report_progress(stage='copying')
-        result = mcp.ssh_client.copy_directory_recursive(
+        result = conns.client.copy_directory_recursive(
             source_path, destination_path, overwrite, preserve_symlinks, preserve_permissions, use_sudo
         )
         result['connection'] = _connection_metadata()
@@ -3927,12 +4161,12 @@ async def ssh_archive_create(
         Linux/macOS, always 'zip' on Windows), 'size_bytes'}`. On failure:
         `{'status': 'error', 'message': str}` - not a raised exception.
     """
-    if not mcp.ssh_client:
+    if not conns.client:
         raise SshError(_not_connected_message())
         
     try:
         report_progress(stage='creating archive')
-        result = mcp.ssh_client.create_archive_from_directory(source_path, archive_path, format, use_sudo)
+        result = conns.client.create_archive_from_directory(source_path, archive_path, format, use_sudo)
         result['connection'] = _connection_metadata()
         return result
     except Exception as e:
@@ -4018,14 +4252,14 @@ async def ssh_archive_extract(
         and whether existing files were kept because overwrite=False)}`. On failure:
         `{'status': 'error', 'message': str, 'extracted_files': []}` - not a raised exception.
     """
-    if not mcp.ssh_client:
+    if not conns.client:
         raise SshError(_not_connected_message())
         
     try:
         report_progress(stage='extracting archive')
-        result = mcp.ssh_client.extract_archive_to_directory(archive_path, destination_path, overwrite, use_sudo)
+        result = conns.client.extract_archive_to_directory(archive_path, destination_path, overwrite, use_sudo)
         if result.get('status') == 'success':
-            result = _summarize_extraction(result, strip_top_level=mcp.ssh_client.os_type != 'windows')
+            result = _summarize_extraction(result, strip_top_level=conns.client.os_type != 'windows')
         result['connection'] = _connection_metadata()
         return result
     except Exception as e:

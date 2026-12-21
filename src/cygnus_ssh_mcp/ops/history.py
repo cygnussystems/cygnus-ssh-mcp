@@ -12,7 +12,7 @@ from cygnus_ssh_mcp.models import (
 class CommandHistoryManager:
     """Manages command history with flexible output retention."""
     
-    def __init__(self, history_limit=30, recent_full_output=None, default_tail=None):
+    def __init__(self, history_limit=30, recent_full_output=None, default_tail=None, id_source=None):
         """
         Args:
             history_limit: Total number of commands to keep
@@ -26,12 +26,18 @@ class CommandHistoryManager:
         self.default_tail = default_tail
         self.tail_keep = default_tail  # Add this attribute for compatibility with tests
         self._next_id = 1
+        # A callable giving the next id, when ids must be unique across several history
+        # managers (the server's connections share one counter, see connections.py)
+        self._id_source = id_source
 
     def add_command(self, cmd: str, pid: Optional[int] = None, sudo: bool = False,
                      origin: str = 'user', parent_tool: Optional[str] = None) -> CommandHandle:
         """Add a new command to history and return its handle."""
-        handle_id = self._next_id
-        self._next_id += 1
+        if self._id_source is not None:
+            handle_id = self._id_source()
+        else:
+            handle_id = self._next_id
+            self._next_id += 1
 
         handle = CommandHandle(handle_id, cmd, tail_keep=self.default_tail, pid=pid, sudo=sudo,
                                 origin=origin, parent_tool=parent_tool)
