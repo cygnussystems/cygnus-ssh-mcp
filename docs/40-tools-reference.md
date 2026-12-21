@@ -463,6 +463,10 @@ Check status of a background task.
 
 To wait for a task, call it with `wait_seconds=30` until `running` is `false`.
 
+A PID belongs to one host: pass the `host` the task was launched on. If the PID was
+launched with `ssh_task_launch` on another open connection, the result has a `warning`
+that names that host, because the answer is then about a different process.
+
 ---
 
 ### ssh_task_kill
@@ -480,6 +484,9 @@ Terminate a background task.
 **Returns:** Dictionary with `pid`, `result`, `signal`, `force_kill_used` (bool - True
 iff the SIGKILL fallback was actually attempted, regardless of whether it succeeded;
 see `ssh_cmd_kill` above for the full explanation)
+
+A PID belongs to one host. If the PID was launched with `ssh_task_launch` on another
+open connection, the call is refused and nothing is killed.
 
 **Result values:** `killed`, `already_exited`, `failed_to_kill`, `error`
 
@@ -553,11 +560,17 @@ Transfer files between local and remote.
 | `local_path` | str | Yes | - | Local file path |
 | `remote_path` | str | Yes | - | Remote file path |
 | `use_sudo` | bool | No | False | Use sudo for remote operations |
+| `create_dirs` | bool | No | False | Create the destination's parent folder if it is missing: the local folder for a download, the remote folder for an upload |
 | `line_endings` | str | No | "keep" | `"keep"`: transfer the bytes unchanged. `"lf"`: convert to Unix line endings. `"crlf"`: convert to Windows line endings. Only text files are converted |
 
 **Returns:** Transfer status dictionary. With `line_endings` set it also has
 `line_endings` and `line_endings_converted` (how many line endings changed), or
 `line_endings_note` for a binary file, which is transferred unchanged.
+
+A missing file or folder is reported with the side it is on: the local machine (the
+one running the server) or the named host. To copy a file from one host to another,
+download it from the first and upload it to the second; see
+[Working with Several Hosts](35-multiple-hosts.md).
 
 A text file with Windows (CRLF) line endings uploaded to a Linux or macOS host with
 `"keep"` arrives unchanged and the result carries a `warning`: a shell script or config

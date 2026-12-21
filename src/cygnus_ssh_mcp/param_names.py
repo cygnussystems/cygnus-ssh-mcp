@@ -71,13 +71,27 @@ _EXPLAINED = {
 _NO_HINT = {'ssh_conn_add_host', 'ssh_conn_connect', 'ssh_host_update', 'ssh_host_remove'}
 
 
+def _with_listed_values(arguments, properties):
+    """A value from a fixed list is matched ignoring case and spaces ('LF' for 'lf').
+    Returns `arguments` itself when nothing changed."""
+    changed = None
+    for name, value in arguments.items():
+        choices = (properties.get(name) or {}).get('enum')
+        if choices and isinstance(value, str) and value not in choices:
+            same = [c for c in choices if isinstance(c, str) and c.lower() == value.strip().lower()]
+            if len(same) == 1:
+                changed = changed if changed is not None else dict(arguments)
+                changed[name] = same[0]
+    return changed if changed is not None else arguments
+
+
 def resolve_arguments(tool_name, arguments, properties, required, missing_hints=None):
     """Return (arguments to use, list of (given, used) renames). Raise ToolError for a
     name that can't be resolved or a required parameter that is missing."""
     known = set(properties)
     unknown = [name for name in arguments if name not in known]
     if not unknown and all(name in arguments for name in required):
-        return arguments, []
+        return _with_listed_values(arguments, properties), []
 
     resolved = {k: v for k, v in arguments.items() if k in known}
     renames, problems = [], []
@@ -101,6 +115,8 @@ def resolve_arguments(tool_name, arguments, properties, required, missing_hints=
         close = difflib.get_close_matches(name, sorted(known), n=2, cutoff=0.6)
         hint = f" Did you mean {' or '.join(repr(c) for c in close)}?" if close else ""
         problems.append(f"{tool_name} has no parameter '{name}'.{hint}")
+
+    resolved = _with_listed_values(resolved, properties)
 
     missing = [name for name in required if name not in resolved]
     if missing:

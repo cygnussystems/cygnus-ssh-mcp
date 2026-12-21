@@ -125,9 +125,9 @@ return `in_progress`; poll it with `ssh_cmd_check_status`.
 "Local" means the machine running the MCP server, which is usually the user's
 computer.
 
-- `ssh_file_transfer(host, direction="upload"|"download", local_path, remote_path, use_sudo)` - one file over SFTP. Both paths are file paths, not directories.
+- `ssh_file_transfer(host, direction="upload"|"download", local_path, remote_path, use_sudo, create_dirs=False)` - one file over SFTP. Both paths are file paths, not directories. A missing destination folder is an error that says which side it is on; `create_dirs=True` creates it.
   - Uploading a script or config file from a Windows machine to Linux/macOS: add
-    `line_endings="lf"` (server 1.7.2+). Without it a CRLF file arrives as it is
+    `line_endings="lf"`. Without it a CRLF file arrives as it is
     and the result has a `warning`; a script then fails with "bad interpreter" or
     `\r: command not found`. Binary files are never converted.
 - `ssh_dir_transfer(host, direction, local_path, remote_path, use_sudo)` - a folder, sent as one archive (tar.gz, or zip for Windows hosts).

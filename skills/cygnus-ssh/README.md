@@ -13,8 +13,10 @@ next, PowerShell syntax under Windows' `cmd.exe`, reading the host config file.
 
 ## Requirements
 
-- The cygnus-ssh-mcp server (the `cygnus-ssh-mcp` package on PyPI) installed and
-  added to your MCP client - see the project README.
+- The cygnus-ssh-mcp server (the `cygnus-ssh-mcp` package on PyPI), **version 2.0 or
+  later**, installed and added to your MCP client - see the project README. For a 1.x
+  server use the skill from the 1.7.1 release: this one names a `host` on every call,
+  which 1.x tools don't accept.
 - An agent that supports `SKILL.md` skills (Claude Code, Claude Desktop /
   claude.ai, and other agents that read the Agent Skills format).
 

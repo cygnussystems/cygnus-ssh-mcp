@@ -15,8 +15,8 @@ differs between platforms.
 This skill is for cygnus-ssh-mcp **2.0 or later** (a Python package of that
 name on PyPI). You can tell from the tools: in 2.0 `ssh_cmd_run` has a required
 `host` parameter. On an older server (no `host` parameter) there is one
-connection at a time and `ssh_conn_connect` switches it; leave `host` out there. If its tools are not available, the server isn't installed or isn't
-connected: tell the user, so they can install it and add it to their MCP client
+connection at a time and `ssh_conn_connect` switches it; leave `host` out there.
+If its tools are not available, the server isn't installed or isn't connected: tell the user, so they can install it and add it to their MCP client
 config. Don't install it yourself, and don't fall back to running `ssh` from a
 local shell unless the user asks for that.
 
@@ -122,8 +122,6 @@ that. To change one field later, use `ssh_host_update`, not remove + add.
   it to the follow-up tools as `handle_id`. Those three tools take no `host`:
   a handle is unique across all connections and finds its own.
 - `output` (stdout) and `stderr` are separate. Check `stderr` even on `success`.
-  On `command_failed`, server versions up to 1.7.0 name stdout `stdout` instead
-  of `output`; later versions return both.
 - Output is capped inline at ~32 KB per stream; if `output_truncated` is true,
   page with `ssh_cmd_output(start_line=...)` or redirect to a file.
 - `runtime_timeout` is the only knob that kills. Set it generously as a safety
@@ -136,8 +134,8 @@ stop with `ssh_task_kill(host, pid)`. It reports liveness only, not the exit cod
 if you need the exit code, append `; echo "EXIT:$?"` to the command (POSIX
 shells) and read it from the log. **To wait for a task**, call
 `ssh_task_status(host, pid, wait_seconds=30)` until `running` is false, then read the
-log (`wait_seconds` needs server 1.7.1+; on an older server call it without, a
-few times). Don't wait through `ssh_cmd_run` - no `sleep 45; ps -p PID`, no
+log. A PID belongs to the host the task was launched on (`ran_on` in the launch
+result): pass that same `host` to the status and kill tools. Don't wait through `ssh_cmd_run` - no `sleep 45; ps -p PID`, no
 `while kill -0 ...` loop: the status tool is the one that waits. One status
 call at a time; parallel waits on the same PID gain nothing.
 
@@ -154,9 +152,26 @@ Pick by intent (detail and workflows: [references/files-and-transfers.md](refere
 | Create or fully rewrite a file | `ssh_file_write` (`create_dirs=True`, `mode=0o644`, `use_sudo=True` as needed) |
 | Back up before editing | `ssh_file_copy(host, append_timestamp=True)` |
 | Local machine <-> remote | `ssh_file_transfer` (one file), `ssh_dir_transfer` (a folder) |
-| Remote -> remote | `ssh_file_copy`, `ssh_dir_copy`, `ssh_file_move` |
+| Copy / move within one host | `ssh_file_copy`, `ssh_dir_copy`, `ssh_file_move` |
+| From one host to another | download from the first, upload to the second (see below) |
 | Find files by name / by content | `ssh_dir_search_glob` / `ssh_dir_search_files_content` |
 | List a directory | `ssh_dir_list_files_basic` (names) or `ssh_dir_list_advanced` (metadata, recursive) |
+
+**Between two hosts** there is no direct tool; go through the local machine:
+1. `ssh_file_transfer(host=A, direction="download", ..., create_dirs=True)` to a
+   local temporary file;
+2. `ssh_file_transfer(host=B, direction="upload", ..., create_dirs=True)`, with
+   the default `line_endings="keep"` for an exact copy;
+3. compare checksums on both hosts (`sha256sum` on Linux, `sha256 -q` on
+   FreeBSD/macOS, `Get-FileHash` on Windows);
+4. only then, for a move, delete the source; delete the local temporary file.
+For a folder use `ssh_dir_transfer` both ways (the download lands in
+`local_path/<folder name>`). From a host without SFTP, read small text with `cat`
+through `ssh_cmd_run` and write it with `ssh_file_write`; don't do that with
+large or binary files.
+
+If a tool named here isn't offered (the server can be started with a subset of
+its tools), do the step with `ssh_cmd_run`.
 
 Safe edit of a config file: back up -> find the line -> view context -> edit
 with a line tool -> validate with the service's own checker (`nginx -t`,

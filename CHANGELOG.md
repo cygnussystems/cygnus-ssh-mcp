@@ -47,6 +47,14 @@ opening another, and each switch was a chance to act on the wrong machine.
 - **A lost connection affects only its host.** The others stay open, and the error
   names the host to reconnect.
 - **`ssh_host_remove` accepts an alias** as well as the `user@host` key.
+- **Host names are matched by one rule everywhere**: exactly, then ignoring case and
+  surrounding spaces when only one host can be meant. An unknown name gets "Did you
+  mean ...?" with the nearest configured hosts; a bare address is suggested, not accepted.
+- **A PID belongs to its host.** `ssh_task_status` warns, and `ssh_task_kill` refuses,
+  when the PID was launched with `ssh_task_launch` on another open connection.
+- **`create_dirs` on `ssh_file_transfer`**, and its errors for a missing file or folder
+  now say which side it is on (the local machine or the named host).
+- **Values from a fixed list ignore case** (`line_endings="LF"`).
 
 ### Also fixed
 
@@ -98,9 +106,13 @@ The Agent Skill shipped with 2.0 is written for 2.0; the 1.7.1 release has the s
 
 ### Testing
 
-- 254 unit tests (66 new since 1.7.1): parameter names, line endings, connect failures,
+- 263 unit tests (75 new since 1.7.1): parameter names, line endings, connect failures,
   several connections with fake hosts, tool groups.
 - A new integration test opens two real hosts at once.
+- A black-box round by an LLM tester: 53 agent runs on two models, with and without
+  the skill, over 26 scenarios with up to three hosts open. No call went to a host other
+  than the one meant. Its findings are the per-host PID check, the host-name rule, the
+  transfer errors and the skill's host-to-host recipe.
 - The existing integration suites run unchanged in what they check: a test-only helper
   supplies `host` for their calls, which is how they show that work on a single host
   behaves as before.

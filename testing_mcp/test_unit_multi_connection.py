@@ -387,3 +387,163 @@ async def test_check_status_with_a_pid_points_to_task_status(two_hosts):
     result = await call('ssh_cmd_check_status', {'handle_id': 4242, 'wait_seconds': 0.1})
     assert result['status'] == 'not_found' and 'ssh_task_status' in result['error']
     assert 'is_background_task' not in result
+
+
+# --- from the tester's 2.0.0 round (2026-12-21) ---
+
+class TaskHost(FakeHost):
+    """A FakeHost with background tasks: knows only the PIDs launched on it."""
+    alias = None
+    def __init__(self, name, first_pid):
+        super().__init__(name)
+        self.next_pid = first_pid
+        self.tasks, self.killed, self.puts, self.gets = set(), [], [], []
+
+    def launch(self, command, *args, **kwargs):
+        handle = CommandHandle(1, command)
+        handle.pid = self.next_pid
+        handle.start_ts = datetime.now(timezone.utc)
+        handle.stdout_log = handle.stderr_log = None
+        self.tasks.add(handle.pid)
+        self.next_pid += 1
+        return handle
+
+    def task_status(self, pid):
+        return 'running' if pid in self.tasks else 'exited'
+
+    def task_kill(self, pid, *args):
+        self.killed.append(pid)
+        return ('killed' if pid in self.tasks else 'already_exited'), False
+
+    def put(self, local, remote):
+        self.puts.append((local, remote))
+        if '/missing/' in remote:
+            raise IOError(2, 'No such file')
+
+    def get(self, remote, local):
+        self.gets.append((remote, local))
+        if 'nofile' in remote:
+            raise IOError(2, 'No such file')
+        with open(local, 'wb') as f:
+            f.write(b'data\n')
+
+
+@pytest.fixture
+def task_hosts(monkeypatch, tmp_path):
+    monkeypatch.setattr(server, 'host_manager', SshHostManager(config_path=tmp_path / "hosts.toml"))
+    host_default.use_connection(monkeypatch, None)
+    a, b = TaskHost('a', 5000), TaskHost('b', 9000)
+    server.conns.add('claude@a.example', a, alias='A')
+    server.conns.add('claude@b.example', b, alias='B')
+    return a, b
+
+
+@pytest.mark.asyncio
+async def test_a_pid_from_another_host_is_called_out(task_hosts):
+    a, b = task_hosts
+    pid = (await call('ssh_task_launch', {'host': 'A', 'command': 'sleep 60'}))['pid']
+    right = await call('ssh_task_status', {'host': 'A', 'pid': pid})
+    assert right['status'] == 'running' and 'warning' not in right
+    wrong = await call('ssh_task_status', {'host': 'B', 'pid': pid})
+    assert "launched with ssh_task_launch on A" in wrong['warning']
+    assert f"ssh_task_status(host='A', pid={pid})" in wrong['warning']
+
+
+@pytest.mark.asyncio
+async def test_kill_refuses_a_pid_launched_on_another_host(task_hosts):
+    a, b = task_hosts
+    pid = (await call('ssh_task_launch', {'host': 'A', 'command': 'sleep 60'}))['pid']
+    text = await error('ssh_task_kill', {'host': 'B', 'pid': pid})
+    assert 'Nothing was killed' in text and "host='A'" in text
+    assert b.killed == [] and a.killed == []
+    assert (await call('ssh_task_kill', {'host': 'A', 'pid': pid}))['result'] == 'killed'
+    # a PID this server launched nowhere is still accepted (any real remote PID)
+    assert (await call('ssh_task_kill', {'host': 'B', 'pid': 77}))['result'] == 'already_exited'
+
+
+def _manager(tmp_path, **hosts):
+    manager = SshHostManager(config_path=tmp_path / "hosts.toml")
+    for alias, (user, host) in hosts.items():
+        manager.add_host(user=user, host=host, port=22, password='pw', alias=alias)
+    return manager
+
+
+def test_configured_hosts_match_ignoring_case_and_spaces(tmp_path):
+    manager = _manager(tmp_path, **{'alpine-test': ('claude', '192.168.1.38')})
+    for name in ('alpine-test', 'ALPINE-TEST', ' Alpine-Test ', 'CLAUDE@192.168.1.38'):
+        assert manager.resolve_host(name)[0] == 'claude@192.168.1.38'
+
+
+def test_two_aliases_differing_only_in_case_are_not_guessed(tmp_path):
+    manager = _manager(tmp_path, Web=('u', 'a.example'), web=('u', 'b.example'))
+    assert manager.resolve_host('web')[0] == 'u@b.example'       # exact still works
+    with pytest.raises(Exception) as info:
+        manager.resolve_host('WEB')
+    assert 'more than one' in str(info.value)
+
+
+def test_unknown_host_gets_suggestions_but_an_address_is_not_accepted(tmp_path):
+    manager = _manager(tmp_path, **{'alpine-test': ('claude', '192.168.1.38')})
+    with pytest.raises(Exception) as info:
+        manager.resolve_host('192.168.1.38')
+    assert 'Did you mean alpine-test (claude@192.168.1.38)?' in str(info.value)
+    with pytest.raises(Exception) as info:
+        manager.resolve_host('alpine-tst')
+    assert 'alpine-test' in str(info.value)
+    with pytest.raises(Exception) as info:
+        manager.resolve_host('zzz')
+    assert 'Did you mean' not in str(info.value) and 'pw' not in str(info.value)
+
+
+@pytest.mark.asyncio
+async def test_unknown_host_on_a_tool_call_suggests_the_configured_one(two_hosts):
+    server.host_manager.add_host(user='claude', host='192.168.1.38', port=22, password='pw', alias='alpine-test')
+    text = await error('ssh_cmd_run', {'host': 'alpine-tst', 'command': 'id'})
+    assert 'Unknown host' in text and 'Did you mean alpine-test' in text and 'Nothing was run' in text
+    text = await error('ssh_cmd_run', {'host': 'ALPINE-TEST', 'command': 'id'})
+    assert 'Not connected to' in text      # configured, so not "unknown"
+
+
+@pytest.mark.asyncio
+async def test_transfer_errors_say_which_side(task_hosts, tmp_path):
+    a, _ = task_hosts
+    text = await error('ssh_file_transfer', {'host': 'A', 'direction': 'download',
+                                             'remote_path': '/etc/motd', 'local_path': str(tmp_path / 'dl' / 'motd')})
+    assert 'local folder' in text and 'create_dirs=True' in text and a.gets == []
+    text = await error('ssh_file_transfer', {'host': 'A', 'direction': 'upload',
+                                             'remote_path': '/tmp/x', 'local_path': str(tmp_path / 'nope.txt')})
+    assert 'local file' in text and a.puts == []
+    source = tmp_path / 'f.txt'
+    source.write_bytes(b'x\n')
+    text = await error('ssh_file_transfer', {'host': 'A', 'direction': 'upload',
+                                             'remote_path': '/missing/f.txt', 'local_path': str(source)})
+    assert 'remote folder /missing' in text and ' on A' in text and 'ssh_dir_mkdir' in text
+    text = await error('ssh_file_transfer', {'host': 'A', 'direction': 'download',
+                                             'remote_path': '/tmp/nofile', 'local_path': str(tmp_path / 'out')})
+    assert 'remote file /tmp/nofile does not exist on A' in text
+
+
+@pytest.mark.asyncio
+async def test_transfer_create_dirs(task_hosts, tmp_path):
+    a, _ = task_hosts
+    target = tmp_path / 'new' / 'deep' / 'motd'
+    result = await call('ssh_file_transfer', {'host': 'A', 'direction': 'download', 'create_dirs': True,
+                                              'remote_path': '/etc/motd', 'local_path': str(target)})
+    assert result['success'] and target.read_bytes() == b'data\n'
+    source = tmp_path / 'f.txt'
+    source.write_bytes(b'x\n')
+    await call('ssh_file_transfer', {'host': 'A', 'direction': 'upload', 'create_dirs': True,
+                                     'remote_path': '/srv/new dir/f.txt', 'local_path': str(source)})
+    assert a.commands == ["mkdir -p '/srv/new dir'"]
+
+
+@pytest.mark.asyncio
+async def test_listed_values_match_ignoring_case(task_hosts, tmp_path):
+    source = tmp_path / 'f.txt'
+    source.write_bytes(b'a\r\nb\r\n')
+    result = await call('ssh_file_transfer', {'host': 'A', 'direction': 'UPLOAD', 'line_endings': 'LF',
+                                              'remote_path': '/tmp/f.txt', 'local_path': str(source)})
+    assert result['line_endings'] == 'lf' and result['line_endings_converted'] == 2
+    text = await error('ssh_file_transfer', {'host': 'A', 'direction': 'upload', 'line_endings': 'unix',
+                                             'remote_path': '/tmp/f.txt', 'local_path': str(source)})
+    assert 'lf' in text

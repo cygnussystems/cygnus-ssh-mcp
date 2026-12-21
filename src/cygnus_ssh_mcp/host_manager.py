@@ -1,5 +1,6 @@
 
 
+import difflib
 import logging
 import os
 import tomlkit
@@ -174,7 +175,46 @@ class SshHostManager:
         if host:
             return key, host
 
-        raise SshError(f"Host '{identifier}' not found (tried as key and alias)")
+        # Then the same, ignoring case and surrounding spaces - but only when exactly
+        # one configured host can be meant (one rule for open connections and for
+        # configured hosts: tester finding F2, 2026-12-21)
+        wanted = str(identifier).strip().lower()
+        loose = [(k, d) for k, d in self.hosts.items()
+                 if wanted and wanted in (k.lower(), str(d.get('alias') or '').lower())]
+        if len(loose) == 1:
+            return loose[0]
+        if len(loose) > 1:
+            raise SshError(f"Host '{identifier}' matches more than one configured host when "
+                           f"upper/lower case is ignored: {', '.join(k for k, _ in loose)}. "
+                           f"Use the exact alias or 'user@host' key.")
+
+        raise SshError(f"Host '{identifier}' not found (tried as key and alias)."
+                       f"{self.suggestions(identifier)}")
+
+    def suggestions(self, identifier: str) -> str:
+        """' Did you mean ...?' for a name that matched no configured host, or ''. An
+        address or hostname is only suggested, never accepted: two users on one machine
+        are two hosts."""
+        wanted = str(identifier).strip().lower()
+        if not wanted:
+            return ''
+        described = {}
+        for key, details in self.hosts.items():
+            alias = details.get('alias')
+            described[key] = f"{alias} ({key})" if alias else key
+        found = [key for key in self.hosts if key.lower().split('@', 1)[-1] == wanted]
+        if not found:
+            names = {}
+            for key, details in self.hosts.items():
+                names[key.lower()] = key
+                if details.get('alias'):
+                    names[str(details['alias']).lower()] = key
+            for match in difflib.get_close_matches(wanted, list(names), n=3, cutoff=0.6):
+                if names[match] not in found:
+                    found.append(names[match])
+        if not found:
+            return ''
+        return " Did you mean " + " or ".join(described[k] for k in found[:3]) + "?"
 
     def remove_host(self, user_at_host_key: str) -> bool:
         """

@@ -163,6 +163,16 @@ Unknown host 'web3': it is not an open connection and not a configured host (see
 ssh_host_list). Nothing was run. Open connections: web1, web2.
 ```
 
+Host names are matched the same way everywhere, for open connections and for the hosts
+file: exactly first, then ignoring upper/lower case and surrounding spaces, as long as
+only one host can be meant. A name that is close to a configured one, or the bare
+address of one, is not accepted but suggested:
+
+```
+Unknown host '192.168.1.38': it is not an open connection and not a configured host
+(see ssh_host_list). Did you mean alpine-test (claude@192.168.1.38)? Nothing was run.
+```
+
 **Configured, but not connected:**
 
 ```

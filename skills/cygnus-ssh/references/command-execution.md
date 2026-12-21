@@ -80,9 +80,8 @@ Status values from `ssh_cmd_check_status`:
 | `completed_exit_code_unknown` | Gone, exit code never captured | Done - read output to judge |
 | `not_found` | No open connection has this handle - usually its host was reconnected or disconnected | Handles don't survive that; check the effect directly |
 
-If `handle_id` isn't a command handle, `ssh_cmd_check_status` falls back to
-treating it as a task PID and returns a different vocabulary
-(`running`/`exited`/`invalid`). Use `ssh_task_status` for PIDs to avoid that.
+A PID is not a handle: `ssh_cmd_check_status` answers `not_found` for one. Use
+`ssh_task_status(host, pid)`.
 
 `wait_seconds` is also clamped to the wait cap; short waits (5-30 s) in a loop
 work best.

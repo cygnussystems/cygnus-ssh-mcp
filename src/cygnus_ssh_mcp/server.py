@@ -347,7 +347,21 @@ def _connection_for(host):
     if len(lowered) == 1:
         return lowered[0]
     raise SshError(f"Unknown host '{host}': it is not an open connection and not a configured "
-                   f"host (see ssh_host_list). Nothing was run. " + _open_connections_text())
+                   f"host (see ssh_host_list).{host_manager.suggestions(host)} Nothing was run. "
+                   + _open_connections_text())
+
+
+def _pid_launched_elsewhere(pid):
+    """A PID belongs to the host it runs on. If ssh_task_launch started `pid` on another
+    open connection and not on the current one, return that connection's label: the call
+    very likely names the wrong host (tester finding F1, 2026-12-21)."""
+    current = conns.current
+    if current is None or pid in current.launched_pids:
+        return None
+    for other in conns.all():
+        if other is not current and pid in other.launched_pids:
+            return other.label
+    return None
 
 
 def _connection_for_handle(handle_id):
@@ -1520,7 +1534,7 @@ async def ssh_host_remove(
         try:
             host_key, _ = host_manager.resolve_host(host_name)   # key or alias
         except SshError as e:
-            if 'Duplicate alias' in str(e):
+            if 'Duplicate alias' in str(e) or 'more than one' in str(e):
                 raise
             host_key = host_name
         if host_manager.remove_host(host_key):
@@ -1701,6 +1715,11 @@ async def ssh_task_status(
     real remote PID - e.g. the `pid` field from ssh_cmd_run). This does a live check on
     the remote host every call, not a cached lookup, so it's safe to call repeatedly.
 
+    A PID belongs to ONE host: pass the `host` the task was launched on (`ran_on` in
+    ssh_task_launch's result). The same number on another host is a different process
+    or none; if the PID was launched on another open connection the result has a
+    `warning` saying so.
+
     To wait for a task to finish, call this with wait_seconds (e.g. 30) until `running`
     is false, then read the task's log.
 
@@ -1719,6 +1738,7 @@ async def ssh_task_status(
         raise SshError(_not_connected_message())
         
     try:
+        elsewhere = _pid_launched_elsewhere(pid)
         status = conns.client.task_status(pid)
         waited = 0.0
         if wait_seconds:
@@ -1736,6 +1756,12 @@ async def ssh_task_status(
         }
         if wait_seconds:
             result['waited_seconds'] = waited
+        if elsewhere:
+            result['warning'] = (
+                f"PID {pid} was launched with ssh_task_launch on {elsewhere}, not on "
+                f"{conns.current.label}. A PID belongs to the host it runs on, so this answer is "
+                f"about whatever process has that number on {conns.current.label}, not about your "
+                f"task. Call ssh_task_status(host='{elsewhere}', pid={pid}).")
         if status == 'error':
             reason = getattr(conns.client.task_ops, 'last_status_error', None)
             result['reason'] = reason or "the status check failed"
@@ -1759,6 +1785,10 @@ async def ssh_task_kill(
     """
     Terminate a background task (launched via ssh_task_launch, or any other real
     remote PID) by sending a signal to its PID.
+
+    A PID belongs to ONE host: pass the `host` the task was launched on. If the PID
+    was launched with ssh_task_launch on another open connection, this refuses and
+    kills nothing.
 
     If force=True and the process doesn't exit after wait_seconds,
     it will be forcibly killed with SIGKILL (signal 9).
@@ -1794,6 +1824,15 @@ async def ssh_task_kill(
     """
     if not conns.client:
         raise SshError(_not_connected_message())
+
+    elsewhere = _pid_launched_elsewhere(pid)
+    if elsewhere:
+        raise SshError(
+            f"Nothing was killed: PID {pid} was launched with ssh_task_launch on {elsewhere}, "
+            f"not on {conns.current.label}. A PID belongs to the host it runs on; on "
+            f"{conns.current.label} that number is a different process, if it exists at all. "
+            f"Call ssh_task_kill(host='{elsewhere}', pid={pid}). If you really mean a process "
+            f"with that number on {conns.current.label}, kill it with ssh_cmd_run.")
 
     try:
         force_kill_signal = 9 if force else None
@@ -2654,6 +2693,8 @@ async def ssh_task_launch(
     try:
         # Don't add tasks to command history
         handle = conns.client.launch(command, use_sudo, stdout_log, stderr_log, log_output, add_to_history=False)
+        if conns.current is not None and handle.pid:
+            conns.current.launched_pids.add(handle.pid)
         return {
             'command': command,
             'pid': handle.pid,
@@ -3183,6 +3224,7 @@ async def ssh_file_transfer(
         local_path: Annotated[str, Field(description="Local file path")],
         remote_path: Annotated[str, Field(description="Remote file path")],
         use_sudo: Annotated[bool, Field(description="Use sudo for transfer")] = False,
+        create_dirs: Annotated[bool, Field(description="Create the destination's parent folder if it does not exist: the local folder for a download, the remote folder for an upload")] = False,
         line_endings: Annotated[Literal['keep', 'lf', 'crlf'], Field(description="Line endings of the file at its destination. 'keep' (default): transfer the bytes unchanged. 'lf': convert to Unix line endings - use this when uploading a script or config file from a Windows machine to Linux/macOS. 'crlf': convert to Windows line endings. Only text files are converted; a binary file is transferred unchanged and the result says so.")] = 'keep'
 ) -> dict:
     """
@@ -3198,6 +3240,12 @@ async def ssh_file_transfer(
     ssh_conn_verify_sudo), so `use_sudo=True` against a Windows connection raises
     immediately instead of attempting these Unix commands - connect as
     Administrator instead.
+
+    To copy a file from one host to ANOTHER host: download it from the first to a
+    local temporary file, then upload that to the second (line_endings='keep' for an
+    exact copy). `create_dirs=True` creates a missing destination folder (the local
+    one for a download, the remote one for an upload); without it a missing folder
+    is an error that says which side it is on.
 
     Line endings: a text file with Windows (CRLF) line endings uploaded to a
     Linux/macOS host is transferred as it is unless you pass line_endings='lf'; the
@@ -3224,6 +3272,32 @@ async def ssh_file_transfer(
     extra = {}
     converted_copy = None
     upload_source = local_path
+    label = conns.current.label if conns.current is not None else 'the host'
+    remote_parent = _remote_dirname(remote_path)
+    local_parent = os.path.dirname(os.path.abspath(os.path.expanduser(local_path)))
+    # Say which side a missing file or folder is on: the raw SFTP errors don't, and
+    # "SFTP get failed: No such file" for a missing LOCAL folder misled agents (2026-12)
+    if direction == 'upload':
+        if not os.path.isfile(os.path.expanduser(local_path)):
+            raise SshError(f"Nothing was uploaded: the local file {local_path} does not exist "
+                           f"(local = the machine running this MCP server), or it is a folder "
+                           f"(use ssh_dir_transfer for a folder).")
+        if create_dirs and remote_parent:
+            if conns.client.os_type == 'windows':
+                ps_path = remote_parent.replace("'", "''")
+                mkdir_cmd = powershell_encoded_command(
+                    f"New-Item -ItemType Directory -Force -Path '{ps_path}' | Out-Null")
+                conns.client.run(mkdir_cmd, origin='tool_internal', parent_tool='ssh_file_transfer')
+            else:
+                conns.client.run(f"mkdir -p {shlex.quote(remote_parent)}", sudo=use_sudo,
+                                 origin='tool_internal', parent_tool='ssh_file_transfer')
+    elif not os.path.isdir(local_parent):
+        if create_dirs:
+            os.makedirs(local_parent, exist_ok=True)
+        else:
+            raise SshError(f"Nothing was downloaded: the local folder {local_parent} does not "
+                           f"exist (local = the machine running this MCP server). Create it, "
+                           f"or pass create_dirs=True.")
     try:
         if direction == 'upload':
             kind = line_endings_mod.sniff(local_path) if os.path.isfile(local_path) else None
@@ -3299,6 +3373,16 @@ async def ssh_file_transfer(
         }
     except Exception as e:
         logger.error(f"File transfer failed: {e}")
+        if 'No such file' in str(e) or getattr(e, 'errno', None) == errno.ENOENT:
+            if direction == 'upload':
+                raise SshError(
+                    f"Upload failed: no such file or folder on {label}. Most likely the remote "
+                    f"folder {remote_parent or remote_path} does not exist there: create it with "
+                    f"ssh_dir_mkdir or pass create_dirs=True. (Original error: {e})") from e
+            raise SshError(
+                f"Download failed: the remote file {remote_path} does not exist on {label} "
+                f"(check the path with ssh_file_stat or ssh_dir_list_files_basic). "
+                f"(Original error: {e})") from e
         raise
     finally:
         if converted_copy:

@@ -39,6 +39,7 @@ class Connection:
         self.opened = datetime.now(UTC)
         self.lock = threading.Lock()
         self.foreground_op = None   # the _Operation holding `lock`, if any
+        self.launched_pids = set()  # PIDs ssh_task_launch started on this host
 
     @property
     def label(self):
