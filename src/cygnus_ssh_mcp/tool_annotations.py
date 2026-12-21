@@ -80,6 +80,42 @@ READ_ONLY = frozenset(n for n, (_, c, _, _) in _TOOLS.items() if c == "read")
 ADDITIVE = frozenset(n for n, (_, c, _, _) in _TOOLS.items() if c == "add")
 DESTRUCTIVE = frozenset(n for n, (_, c, _, _) in _TOOLS.items() if c == "destructive")
 
+# Tool groups (2.0.0): a client that loads every tool's description up front can start the
+# server with a subset (--tools / MCP_SSH_TOOLS). `core` is always on: connecting, host
+# settings, running and following commands and background tasks, and single-file transfer
+# - what an admin session uses most. Everything else is switched on by group.
+GROUPS = {
+    "core": frozenset({
+        "list_tools", "ssh_conn_is_connected", "ssh_conn_connect", "ssh_conn_add_host",
+        "ssh_host_update", "ssh_host_list", "ssh_host_remove", "ssh_host_use_config",
+        "ssh_host_disconnect", "ssh_conn_status", "ssh_conn_host_info", "ssh_conn_verify_sudo",
+        "ssh_cmd_run", "ssh_cmd_check_status", "ssh_cmd_output", "ssh_cmd_kill",
+        "ssh_task_launch", "ssh_task_status", "ssh_task_kill", "ssh_file_transfer",
+    }),
+    "history": frozenset({"ssh_cmd_history", "ssh_cmd_clear_history"}),
+    "files": frozenset(n for n in _TOOLS if n.startswith("ssh_file_") and n != "ssh_file_transfer"),
+    "dirs": frozenset(n for n in _TOOLS if n.startswith("ssh_dir_")),
+    "archives": frozenset(n for n in _TOOLS if n.startswith("ssh_archive_")),
+}
+assert frozenset().union(*GROUPS.values()) == frozenset(_TOOLS), "every tool belongs to a group"
+assert sum(len(g) for g in GROUPS.values()) == len(_TOOLS), "a tool is in exactly one group"
+
+
+def tools_for(selection: str | None) -> frozenset:
+    """The tool names a `--tools` value switches on. None, '' or 'all': every tool.
+    Otherwise a comma-separated list of group names; `core` is always included.
+    Raises ValueError naming the valid groups for anything else."""
+    if selection is None or not selection.strip() or selection.strip().lower() == "all":
+        return frozenset(_TOOLS)
+    names = [part.strip().lower() for part in selection.split(",") if part.strip()]
+    unknown = [n for n in names if n not in GROUPS and n != "all"]
+    if unknown:
+        raise ValueError(f"unknown tool group(s): {', '.join(unknown)}. Valid: all, "
+                         f"{', '.join(GROUPS)} (comma-separated; core is always on)")
+    if "all" in names:
+        return frozenset(_TOOLS)
+    return frozenset().union(GROUPS["core"], *(GROUPS[n] for n in names))
+
 
 def annotations_for(name: str) -> ToolAnnotations:
     try:

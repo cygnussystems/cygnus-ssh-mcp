@@ -29,7 +29,7 @@ from datetime import datetime, timezone
 UTC = timezone.utc  # datetime.UTC is 3.11+; this package supports 3.10
 from cygnus_ssh_mcp.client import SshClient
 from cygnus_ssh_mcp import host_keys
-from cygnus_ssh_mcp.tool_annotations import annotations_for
+from cygnus_ssh_mcp.tool_annotations import annotations_for, tools_for
 from cygnus_ssh_mcp.param_names import ParameterNameMiddleware
 from cygnus_ssh_mcp import line_endings as line_endings_mod
 from cygnus_ssh_mcp.connections import Connections, next_command_id
@@ -70,6 +70,12 @@ def parse_args():
         '--output-memory', type=int, default=None,
         help="Total output memory across the command history, in bytes (default: "
              "$MCP_SSH_OUTPUT_MEMORY or 52428800 = 50 MB)")
+    parser.add_argument(
+        '--tools', type=str, default=None,
+        help="Which tools to offer: 'all' (default) or a comma-separated list of groups - "
+             "core (always on: connect, host settings, commands, background tasks, file "
+             "transfer), history, files, dirs, archives. Fewer tools means less for a client "
+             "that loads every tool description up front (default: $MCP_SSH_TOOLS or all)")
     return parser.parse_args()
 
 
@@ -4310,6 +4316,18 @@ def _format_size(size_bytes):
 # Main Execution
 # ===================
 
+def _apply_tool_selection(selection):
+    """Remove the tools the selection leaves out (see tool_annotations.GROUPS). Returns
+    the names removed."""
+    keep = tools_for(selection)
+    removed = sorted(t.name for t in asyncio.run(mcp.list_tools()) if t.name not in keep)
+    for name in removed:
+        mcp.remove_tool(name)
+    if removed:
+        logger.info(f"Tool selection {selection!r}: {len(keep)} tools offered, {len(removed)} left out")
+    return removed
+
+
 def main():
     """Entry point for CLI execution."""
     global host_manager, _default_host_manager, max_foreground_wait
@@ -4320,6 +4338,11 @@ def main():
     if args.max_wait is not None:
         max_foreground_wait = args.max_wait if args.max_wait > 0 else None
     _apply_output_limits(args)
+    try:
+        _apply_tool_selection(args.tools if args.tools is not None else os.environ.get('MCP_SSH_TOOLS'))
+    except ValueError as e:
+        logger.critical(f"--tools / MCP_SSH_TOOLS: {e}")
+        sys.exit(2)
 
     # Re-initialize host manager with config path if provided
     host_manager = SshHostManager(
