@@ -14,13 +14,14 @@ The SSH MCP Server is a Model Context Protocol (MCP) server that provides SSH-ba
   config file for the session (e.g. separate host lists per project)
 - Support for sudo operations with password handling
 - Connection status monitoring; a lost connection is detected and reported clearly
-- One active connection at a time
+- Several connections open at the same time (at most 8); every call names its host, and there is no "current" host - see [Working with Several Hosts](35-multiple-hosts.md)
 
 ### Command Execution
 - Execute commands with three timeouts: silence (`io_timeout`), elapsed (`wait_timeout`) and a hard cap that kills (`runtime_timeout`)
 - No call blocks longer than 50 seconds: a longer command or operation hands back a `handle_id` to poll
 - Background task management for long-running operations
-- Command history tracking with output retrieval
+- Command history tracking with output retrieval, across all connected hosts
+- One operation at a time per host: a long transfer on one host does not block a command on another
 - Process monitoring and termination
 
 ### File Operations
@@ -94,7 +95,7 @@ The SSH MCP Server is a Model Context Protocol (MCP) server that provides SSH-ba
 | Archives | `ssh_archive_*` | 2 | Archive operations |
 | Meta | `list_tools` | 1 | Lists the tools with a one-line summary each |
 
-46 tools in total. Every tool declares MCP annotations (read-only, additive or destructive), so clients can ask for confirmation only where it matters - see the [Tools Reference](40-tools-reference.md#tool-annotations).
+46 tools in total. The server can be started with a subset of them (`--tools`, see [Tool Groups](40-tools-reference.md#tool-groups)). Every tool declares MCP annotations (read-only, additive or destructive), so clients can ask for confirmation only where it matters - see the [Tools Reference](40-tools-reference.md#tool-annotations).
 
 ## Quick Start
 
@@ -109,12 +110,12 @@ The SSH MCP Server is a Model Context Protocol (MCP) server that provides SSH-ba
 
 2. **Connect** using the tool:
    ```
-   ssh_conn_connect(host_name="prod")
+   ssh_conn_connect(host="prod")
    ```
 
-3. **Execute commands**:
+3. **Execute commands**, naming the host on every call:
    ```
-   ssh_cmd_run(command="ls -la /var/log", use_sudo=True)
+   ssh_cmd_run(host="prod", command="ls -la /var/log", use_sudo=True)
    ```
 
 See the individual documentation files for detailed information on each topic.
@@ -125,8 +126,10 @@ See the individual documentation files for detailed information on each topic.
 - [Platform Compatibility](20-platform-compatibility.md) - Supported platforms and requirements
 - [macOS](MACOS_COMPATIBILITY.md), [Windows](25-windows-support.md), [Alternate Platforms](26-alternate-platforms.md) - platform specifics
 - [Host Configuration](30-host-configuration.md) - Host file format and options
+- [Working with Several Hosts](35-multiple-hosts.md) - Several connections at once and the `host` parameter
 - [Tools Reference](40-tools-reference.md) - Complete tool documentation
 - [Command Execution](50-command-execution.md) - Command execution details
 - [Process Management](60-process-management.md) - Handle IDs and process concepts
 - [Logging](70-logging.md) - Where the server's log goes and what's in it
 - [Claude Desktop Setup](80-claude-desktop.md) - Claude Desktop integration
+- [Upgrading from 1.x to 2.0](90-upgrading.md) - Breaking changes in 2.0

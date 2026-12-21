@@ -14,6 +14,10 @@ tasks that outlive the connection, line-level file editing that does not depend 
 quoting, directory search, archives, and file and directory transfer. Sudo is supported on
 Linux and macOS, and the sudo password never appears on a command line.
 
+Several hosts can be connected at the same time. Each connection is opened explicitly, every
+call names the host it is for, and every result says where it ran, so a command does not land
+on whichever host happens to be connected. Work on one host does not block another.
+
 It verifies SSH host keys (trust on first use, strict mode, or a pinned fingerprint), and
 every tool declares whether it only reads or can change things, so a client can ask for
 confirmation where it matters. Tested on Debian, macOS and Windows Server, and on limited
@@ -24,6 +28,7 @@ inspecting, troubleshooting, editing configuration, deploying and moving files.
 
 ## Setup Requirements
 - `MCP_SSH_MAX_WAIT` (optional): Seconds one tool call waits before handing a slow command off for polling. Default 50; 0 removes the cap. https://cygnussystems.github.io/cygnus-ssh-mcp/50-command-execution/
+- `MCP_SSH_TOOLS` (optional): Which tools are offered: all (default) or a comma-separated list of groups (core, history, files, dirs, archives; core is always on). https://cygnussystems.github.io/cygnus-ssh-mcp/40-tools-reference/#tool-groups
 - `MCP_SSH_HOST_KEY_POLICY` (optional): Default host-key policy: accept-new (default), strict, or off (unsafe). https://cygnussystems.github.io/cygnus-ssh-mcp/30-host-configuration/
 - `MCP_SSH_KNOWN_HOSTS` (optional): Path of the server's own known-hosts file. Default ~/.mcp_ssh_known_hosts. https://cygnussystems.github.io/cygnus-ssh-mcp/30-host-configuration/
 - `MCP_SSH_MAX_OUTPUT` (optional): Output kept in memory per command and stream, in bytes. Default 2097152. https://cygnussystems.github.io/cygnus-ssh-mcp/50-command-execution/
@@ -38,6 +43,7 @@ Cloud & DevOps
 
 ## Features
 - Works with Linux, macOS and Windows Server targets; also BSD, routers and NAS systems
+- Several hosts connected at once; every call names its host and every result says where it ran
 - Commands that outlast the client's timeout are handed off and polled, never run twice
 - Background tasks that survive a disconnect, with log files and a wait option
 - Line-level file editing: find, replace, insert and delete lines without shell quoting
@@ -50,6 +56,7 @@ Cloud & DevOps
 - Every tool annotated as read-only, additive or destructive
 - Destructive directory tools preview by default (dry run)
 - Stored credentials are never returned by any tool
+- Tool groups: offer a client only the tools it needs
 - An Agent Skill ships with each release and teaches an assistant to use the tools well
 
 ## Getting Started
@@ -57,7 +64,8 @@ Cloud & DevOps
 - "Find every log file over 100 MB under /var/log on linux-test and show me the list before deleting anything"
 - "Change the listen port in /etc/myapp/config.ini to 8443, with a backup first"
 - "Start the nightly backup script in the background and tell me when it has finished"
-- Tool: ssh_conn_connect — Connect to a configured host by alias; reports the OS and what the host supports
+- "Connect to web1 and web2 and show me where their nginx configuration differs"
+- Tool: ssh_conn_connect — Connect to a configured host by alias; other connections stay open; reports the OS and what the host supports
 - Tool: ssh_cmd_run — Run a command and wait for it; a slow one is handed off and polled
 - Tool: ssh_task_launch — Start long work in the background, detached from the connection
 - Tool: ssh_file_replace_line — Change one line of a remote file safely

@@ -38,7 +38,7 @@ Expected output:
 usage: cygnus-ssh-mcp [-h] [--config CONFIG] [--max-wait MAX_WAIT]
                       [--max-output MAX_OUTPUT]
                       [--inline-output INLINE_OUTPUT]
-                      [--output-memory OUTPUT_MEMORY]
+                      [--output-memory OUTPUT_MEMORY] [--tools TOOLS]
 
 SSH MCP Server
 
@@ -61,7 +61,16 @@ options:
                         Total output memory across the command history, in
                         bytes (default: $MCP_SSH_OUTPUT_MEMORY or 52428800 =
                         50 MB)
+  --tools TOOLS         Which tools to offer: 'all' (default) or a comma-
+                        separated list of groups - core (always on: connect,
+                        host settings, commands, background tasks, file
+                        transfer), history, files, dirs, archives. Fewer tools
+                        means less for a client that loads every tool
+                        description up front (default: $MCP_SSH_TOOLS or all)
 ```
+
+`--tools` is new in 2.0.0: see
+[Choosing Which Tools Are Offered](80-claude-desktop.md#choosing-which-tools-are-offered).
 
 ## Uninstalling / Upgrading
 
@@ -69,6 +78,9 @@ options:
 pip uninstall cygnus-ssh-mcp
 pip install --upgrade cygnus-ssh-mcp
 ```
+
+Upgrading from 1.x to 2.0 changes how the tools are called (every remote call names
+its host): read [Upgrading from 1.x to 2.0](90-upgrading.md) first.
 
 If you installed with `uv tool install cygnus-ssh-mcp` instead of pip, use
 `uv tool uninstall cygnus-ssh-mcp` / `uv tool upgrade cygnus-ssh-mcp`. `uvx` doesn't
@@ -120,4 +132,5 @@ auto-creation behavior.
 
 1. [Add your first host](30-host-configuration.md)
 2. [Configure Claude Desktop](80-claude-desktop.md)
-3. [Review available tools](40-tools-reference.md)
+3. [Work with several hosts](35-multiple-hosts.md)
+4. [Review available tools](40-tools-reference.md)

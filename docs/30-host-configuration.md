@@ -94,7 +94,7 @@ port = 22
 | `keyfile` | No* | - | Path to SSH private key file |
 | `key_passphrase` | No | - | Passphrase for encrypted SSH keys |
 | `port` | No | 22 | SSH port number. Optional since 1.7.0 - earlier versions skipped a host without it |
-| `sudo_password` | No | Same as `password` | Password for sudo operations. The fallback to `password` is deprecated; 2.0 will make it opt-in, so set this explicitly |
+| `sudo_password` | No | Same as `password` | Password for sudo operations. The fallback to `password` is deprecated and a later release will make it opt-in, so set this explicitly |
 | `alias` | No | - | Short name for quick connection |
 | `description` | No | - | Human-readable server description |
 | `host_key_policy` | No | `accept-new` | How the host's SSH key is verified - see [Host Key Verification](#host-key-verification) |
@@ -139,15 +139,21 @@ description = "CI/CD deployment target"
 
 ### By Full Key
 ```
-ssh_conn_connect(host_name="admin@prod.example.com")
+ssh_conn_connect(host="admin@prod.example.com")
 ```
 
 ### By Alias
 ```
-ssh_conn_connect(host_name="prod")
+ssh_conn_connect(host="prod")
 ```
 
 Both methods work interchangeably. The server first checks if the identifier matches a `user@host` key, then searches by alias.
+
+Connecting does not close other connections: several hosts can be connected at the
+same time (at most 8). After connecting, pass the same alias or key as `host` on every
+tool call for that machine, for example `ssh_cmd_run(host="prod", command="uptime")`.
+The connect result's `use_as_host` field is the value to use. See
+[Working with Several Hosts](35-multiple-hosts.md).
 
 **Tip:** If a host is reachable both directly (its own configured alias) and indirectly
 by SSH'ing through another host, prefer connecting via its direct alias when one exists.
@@ -231,10 +237,13 @@ model. If you'd rather it didn't, add the host to the file yourself.
 ## Removing Hosts
 
 ```
-ssh_host_remove(host_name="admin@server.example.com")
-# or by alias
-ssh_host_remove(host_name="myserver")
+ssh_host_remove(host="admin@server.example.com")
+ssh_host_remove(host="myserver")
 ```
+
+`ssh_host_remove` takes the `user@host` key or the alias (`ssh_host_list` shows both).
+Removing a host from the file does not close a connection to it that is already open;
+close that with `ssh_host_disconnect(host=...)`.
 
 ## Updating Hosts
 
@@ -245,10 +254,16 @@ removing and re-adding. Only the fields you pass are changed; pass an empty stri
 key-only auth):
 
 ```
-ssh_host_update(host_name="admin@server.example.com", password="new_password123")
-ssh_host_update(host_name="myserver", port=2222, description="Moved to new port")
-ssh_host_update(host_name="myserver", password="", keyfile="~/.ssh/id_ed25519")
+ssh_host_update(host="admin@server.example.com", password="new_password123")
+ssh_host_update(host="myserver", port=2222, description="Moved to new port")
+ssh_host_update(host="myserver", password="", keyfile="~/.ssh/id_ed25519")
 ```
+
+On `ssh_conn_connect`, `ssh_host_update` and `ssh_host_remove` the parameter is called
+`host` since 2.0.0 (see [Upgrading from 1.x to 2.0](90-upgrading.md)). Note the difference to `ssh_conn_add_host`,
+where `host` is the hostname or IP address of the new entry. A change made with
+`ssh_host_update` applies to the next connect; a connection that is already open keeps
+the settings it was opened with.
 
 ## Using an Alternate Host List
 
@@ -277,8 +292,8 @@ which file is currently active before running `ssh_conn_add_host`/`ssh_host_upda
 
 This is a session-wide switch, not a per-call argument - it stays in effect for
 every subsequent host tool call until you switch again or the server restarts. It's
-independent of any active SSH connection (`ssh_conn_connect`/`ssh_host_disconnect`),
-which is unaffected by switching config files.
+independent of the open SSH connections (`ssh_conn_connect`/`ssh_host_disconnect`),
+which are unaffected by switching config files.
 
 ## Sudo Operations with Key Authentication
 
@@ -288,7 +303,7 @@ When using key-based authentication without a password, sudo operations require 
 2. **Passwordless sudo**: Configure the server for passwordless sudo (NOPASSWD in sudoers)
 
 If neither is available, sudo operations will fail at runtime with a clear error message.
-`ssh_conn_verify_sudo` tells you which of the two works on the connected host.
+`ssh_conn_verify_sudo(host=...)` tells you which of the two works on a connected host.
 
 Passwordless sudo is always tried first. When a password is needed, it is sent to
 `sudo` over the SSH channel's input - it is never part of the command line, so it

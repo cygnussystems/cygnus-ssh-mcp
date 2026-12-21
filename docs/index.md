@@ -14,6 +14,8 @@ highlights, and the full tool list, see the
 - **[Overview](10-overview.md)** — what this project is and how it's organized
 - **[Installation](15-installation.md)** — pip/uvx install, uninstalling/upgrading, Claude Desktop setup
 - **[Host Configuration](30-host-configuration.md)** — the TOML host file: locations, fields, security
+- **[Working with Several Hosts](35-multiple-hosts.md)** — several connections at once, the `host` parameter on every call
+- **[Upgrading from 1.x to 2.0](90-upgrading.md)** — the breaking changes in 2.0 and what to change
 
 ## Platform Guides
 

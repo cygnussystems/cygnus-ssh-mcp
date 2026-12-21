@@ -46,6 +46,7 @@ opening another, and each switch was a chance to act on the wrong machine.
   `files`, `dirs`, `archives`. The default is `all`.
 - **A lost connection affects only its host.** The others stay open, and the error
   names the host to reconnect.
+- **`ssh_host_remove` accepts an alias** as well as the `user@host` key.
 
 ### Also fixed
 
@@ -97,7 +98,7 @@ The Agent Skill shipped with 2.0 is written for 2.0; the 1.7.1 release has the s
 
 ### Testing
 
-- 249 unit tests (61 new since 1.7.1): parameter names, line endings, connect failures,
+- 254 unit tests (66 new since 1.7.1): parameter names, line endings, connect failures,
   several connections with fake hosts, tool groups.
 - A new integration test opens two real hosts at once.
 - The existing integration suites run unchanged in what they check: a test-only helper

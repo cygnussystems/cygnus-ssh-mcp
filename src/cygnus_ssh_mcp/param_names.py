@@ -66,7 +66,12 @@ _EXPLAINED = {
 }
 
 
-def resolve_arguments(tool_name, arguments, properties, required):
+# `host` means something else on these (a hostname, a configured host, the host to
+# connect), so the server's hint about connected hosts doesn't apply
+_NO_HINT = {'ssh_conn_add_host', 'ssh_conn_connect', 'ssh_host_update', 'ssh_host_remove'}
+
+
+def resolve_arguments(tool_name, arguments, properties, required, missing_hints=None):
     """Return (arguments to use, list of (given, used) renames). Raise ToolError for a
     name that can't be resolved or a required parameter that is missing."""
     known = set(properties)
@@ -100,6 +105,9 @@ def resolve_arguments(tool_name, arguments, properties, required):
     missing = [name for name in required if name not in resolved]
     if missing:
         problems.append(f"{tool_name} needs {', '.join(repr(m) for m in missing)}.")
+        for name in missing:
+            if name in (missing_hints or {}) and tool_name not in _NO_HINT:
+                problems.append(missing_hints[name]())
     if problems:
         listing = ", ".join(f"{p} (required)" if p in required else p for p in properties)
         raise ToolError(" ".join(problems) + (f" Parameters of {tool_name}: {listing}."
@@ -108,6 +116,12 @@ def resolve_arguments(tool_name, arguments, properties, required):
 
 
 class ParameterNameMiddleware(Middleware):
+    def __init__(self, missing_hints=None):
+        """missing_hints: {parameter name: function returning a sentence to add when that
+        required parameter is missing} - the server explains `host` this way."""
+        super().__init__()
+        self.missing_hints = missing_hints or {}
+
     async def on_call_tool(self, context, call_next):
         message = context.message
         arguments = message.arguments or {}
@@ -117,7 +131,8 @@ class ParameterNameMiddleware(Middleware):
         except Exception:
             return await call_next(context)  # unknown tool: let the server say so
         resolved, renames = resolve_arguments(
-            message.name, arguments, schema.get('properties', {}), schema.get('required', []))
+            message.name, arguments, schema.get('properties', {}), schema.get('required', []),
+            self.missing_hints)
         if resolved is not arguments:
             for given, used in renames:
                 logger.info(f"{message.name}: parameter '{given}' taken as '{used}'")

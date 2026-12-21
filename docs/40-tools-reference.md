@@ -20,19 +20,46 @@ Plus `list_tools`, which returns every tool's name and description.
 
 ## Behaviour Shared by All Tools
 
-- **One connection at a time.** Tools act on the host you last connected to with
-  `ssh_conn_connect`. Every tool that changes something includes in its response
-  which host it ran on.
+- **Several connections, and a host on every call.** Connections stay open side by
+  side (up to 8), and every tool that acts on a remote machine takes `host`. See
+  [The `host` Parameter](#the-host-parameter) below.
 - **No call blocks for long.** A tool that isn't finished after the wait cap (50s by
   default) returns `{"status": "in_progress", "handle_id": ...}` and keeps working.
   Poll it with `ssh_cmd_check_status(handle_id=...)`, which returns `running`, then
   `completed` with the tool's normal `result`, or `failed` with an `error`. See
   [Long-Running Tools](50-command-execution.md#long-running-tools-archives-transfers-searches).
-- **One operation at a time.** While one is running, starting another returns a
-  `busy` error naming the running handle. Status tools always answer.
-- **A lost connection is reported as such.** The failing call returns a
-  `CONNECTION_LOST` error naming the host; reconnect with `ssh_conn_connect`, and
-  check whether a change took effect before repeating it.
+- **One operation at a time per host.** While one is running on a host, starting
+  another on the same host returns a `busy` error naming the running handle. Other
+  hosts are not affected, and status tools always answer.
+- **A lost connection is reported as such, and affects only its host.** The failing
+  call returns a `CONNECTION_LOST` error naming the host; reconnect with
+  `ssh_conn_connect(host=...)`, and check whether a change took effect before
+  repeating it. The other connections stay open.
+
+### The `host` Parameter
+
+Since 2.0.0 the server keeps several connections open and has no "current" host. Every
+tool that acts on a remote machine therefore has a required first parameter `host`:
+the alias or `user@host` key of the host, as given to `ssh_conn_connect`. The host
+must have been connected with `ssh_conn_connect` first: nothing connects
+automatically. A call without `host`, to an unknown host, or to a host that is not
+connected fails with a message that lists the open connections, and nothing runs.
+See [Working with Several Hosts](35-multiple-hosts.md) for the details and the error
+texts.
+
+| `host` is... | Tools |
+|--------------|-------|
+| Required: a connected host | `ssh_conn_is_connected`, `ssh_conn_host_info`, `ssh_conn_verify_sudo`, `ssh_cmd_run`, all `ssh_task_*`, `ssh_file_*`, `ssh_dir_*` and `ssh_archive_*` tools |
+| Required: a configured host | `ssh_conn_connect`, `ssh_host_update`, `ssh_host_remove` |
+| Optional: omitted means all open connections | `ssh_conn_status`, `ssh_host_disconnect`, `ssh_cmd_history`, `ssh_cmd_clear_history` |
+| Not a parameter | `list_tools`, `ssh_host_list`, `ssh_host_use_config`, and `ssh_cmd_check_status`, `ssh_cmd_output`, `ssh_cmd_kill` (these three find the host from the `handle_id`, which is unique across all connections) |
+
+On `ssh_conn_add_host`, `host` is something else: the hostname or IP address of the
+new entry.
+
+Every remote tool's dictionary result has **`ran_on`**: the host the call ran on
+(its alias, or its `user@host` key if it has no alias). Tools that return a plain list
+(`ssh_dir_list_files_basic`, `ssh_cmd_output`, ...) have no such field.
 
 ---
 
@@ -56,35 +83,72 @@ run whatever command they're given, even though most commands only read.
 
 ---
 
+## Tool Groups
+
+By default the server offers all 46 tools. A client that loads every tool description
+up front can start it with fewer (since 2.0.0): `--tools` or the environment variable
+`MCP_SSH_TOOLS` takes `all` (the default) or a comma-separated list of groups. `core`
+is always on, whatever the list says.
+
+| Group | Tools | What is in it |
+|-------|-------|---------------|
+| `core` (always on) | 20 | `list_tools`, all `ssh_conn_*` and `ssh_host_*` tools, `ssh_cmd_run`, `ssh_cmd_check_status`, `ssh_cmd_output`, `ssh_cmd_kill`, all `ssh_task_*` tools, `ssh_file_transfer` |
+| `history` | 2 | `ssh_cmd_history`, `ssh_cmd_clear_history` |
+| `files` | 11 | Every `ssh_file_*` tool except `ssh_file_transfer` |
+| `dirs` | 11 | Every `ssh_dir_*` tool, including `ssh_dir_transfer` |
+| `archives` | 2 | `ssh_archive_create`, `ssh_archive_extract` |
+
+`--tools core,files` offers 31 tools. A tool that is left out is not registered at
+all: it does not appear in the client's tool list or in `list_tools`. An unknown group
+name stops the server at startup with a message naming the valid groups. See
+[Claude Desktop Setup](80-claude-desktop.md#choosing-which-tools-are-offered) for a
+configuration example.
+
+---
+
 ## Connection Management (`ssh_conn_*`)
 
 ### ssh_conn_is_connected
-Check whether there's a **working** SSH connection: a real round trip to the host (normally a
-few milliseconds, at most ~5s), not just a cached flag. A connection that died while idle is
-detected, dropped and reported as `false`; reconnect with `ssh_conn_connect`.
+Check whether there's a **working** SSH connection to `host`: a real round trip to the host
+(normally a few milliseconds, at most ~5s), not just a cached flag. A connection that died
+while idle is detected, dropped and reported as `false`; reconnect with `ssh_conn_connect`.
+A host that was never connected, or that isn't configured, is `false` too.
 
 Connections send SSH keepalives every 30s. When any call fails because the connection is
 gone, the server confirms the link is dead, drops it, and returns a `CONNECTION_LOST` error
 (`error_type: "connection_lost"` in dict responses) that names the host, says to reconnect,
-and warns to check whether a side-effecting call took effect before re-running it. Later
-calls say "No active SSH connection … (The previous connection was lost at …)".
+and warns to check whether a side-effecting call took effect before re-running it. The
+other open connections are not affected. Later calls to that host say "Not connected to
+<host>: nothing was run. ... (Its previous connection was lost at ...)".
 
 | Parameter | Type | Required | Default | Description |
 |-----------|------|----------|---------|-------------|
-| (none) | - | - | - | - |
+| `host` | str | Yes | - | Connected host: alias or `user@host` key |
 
-**Returns:** `bool` - True if connected
+**Returns:** `bool` - True if the connection works. `ssh_conn_status()` lists all open
+connections (from local state, without a round trip).
 
 ---
 
 ### ssh_conn_connect
-Connect to a configured SSH host.
+Open an SSH connection to a configured host. Connections to other hosts **stay open**:
+connect to each host you need once, then pass `host` on every other tool call to say
+which one it is for. Nothing can run on a host before it has been connected here.
+
+Connecting to a host that is already connected (and alive) returns its information
+again with `already_connected: true`; it does not reconnect. At most 8 connections are
+open at a time; a ninth connect fails and says to close one with
+`ssh_host_disconnect(host=...)` first. Connects take turns: a second connect while one
+is still in progress returns `busy`.
 
 | Parameter | Type | Required | Default | Description |
 |-----------|------|----------|---------|-------------|
-| `host_name` | str | Yes | - | Host key (`user@host`) or alias |
+| `host` | str | Yes | - | Alias or `user@host` key of a configured host (see `ssh_host_list`) |
 
-**Returns:** Connection status dictionary, including `system` (OS, user, hostname,
+**Returns:** Connection status dictionary, including `connected_to` (the `user@host`
+key), `use_as_host` (what to pass as `host` on every other call for this machine: the
+alias if there is one, else the key), `already_connected`, `open_connections` (what to
+pass as `host` for each open connection) and `system` (OS, user, hostname,
 memory in MB, disk). For Linux-class and `flex` hosts it also has `capabilities`
 (which shell tools and features were confirmed - including `sftp`, see
 [Alternate Platforms](26-alternate-platforms.md#sftp)) and `capability_warnings`
@@ -115,13 +179,22 @@ Add a host configuration. Fails if the host already exists. Requires either
 ---
 
 ### ssh_conn_status
-Get current connection and system status.
+Which SSH connections are open. Without `host`: the list of open connections; use it
+whenever you are unsure what is connected or what to pass as `host`. With `host`: that
+connection's user, working directory and OS type (one round trip to the host).
 
 | Parameter | Type | Required | Default | Description |
 |-----------|------|----------|---------|-------------|
-| (none) | - | - | - | - |
+| `host` | str | No | None | A connected host (alias or `user@host` key) for its details. Omit to list every open connection |
 
-**Returns:** Status dictionary with connection info, user, working directory
+**Returns:**
+
+- Without `host`: `{'connections': [{'host', 'key', 'alias', 'user', 'address', 'os_type', 'connected_since', 'busy'}, ...], 'count'}`.
+  `host` is the value to pass as `host`; `busy` is the tool running an operation
+  there, or `null`. The list comes from local state: `ssh_conn_is_connected(host)`
+  checks that a connection really works.
+- With `host`: `{'user', 'host', 'os_type', 'current_directory', 'connected': true, 'ran_on'}`;
+  an error if that host is not connected.
 
 ---
 
@@ -130,7 +203,7 @@ Get detailed system information from connected host.
 
 | Parameter | Type | Required | Default | Description |
 |-----------|------|----------|---------|-------------|
-| (none) | - | - | - | - |
+| `host` | str | Yes | - | Connected host: alias or `user@host` key |
 
 **Returns:** Dictionary with CPU, memory, disk, network, and OS information
 
@@ -141,7 +214,7 @@ Check if sudo access is available.
 
 | Parameter | Type | Required | Default | Description |
 |-----------|------|----------|---------|-------------|
-| (none) | - | - | - | - |
+| `host` | str | Yes | - | Connected host: alias or `user@host` key |
 
 **Returns:** Dictionary with `available`, `passwordless`, `requires_password` keys
 
@@ -151,9 +224,9 @@ Check if sudo access is available.
 
 ### ssh_host_use_config
 Switch which host configuration TOML file all `ssh_host_*`/`ssh_conn_add_host`
-tools operate against, for the rest of the session (not just one call) - the same
-"one active thing at a time" model `ssh_conn_connect` uses for SSH connections,
-applied to host config files instead. The alternate file must already exist (this
+tools operate against, for the rest of the session (not just one call): one host
+config file is active at a time. Switching files does not affect the SSH connections
+that are open. The alternate file must already exist (this
 does not auto-create a missing file, unlike the server's own default config file).
 Omit `config_path` to switch back to the default.
 
@@ -187,7 +260,7 @@ explicitly resupply.
 
 | Parameter | Type | Required | Default | Description |
 |-----------|------|----------|---------|-------------|
-| `host_name` | str | Yes | - | Host key (`user@host`) or alias |
+| `host` | str | Yes | - | Alias or `user@host` key of the configured host to update |
 | `password` | str | No | None | New password. Omit to keep unchanged, `""` to clear |
 | `port` | int | No | None | New SSH port. Omit to keep unchanged |
 | `sudo_password` | str | No | None | New sudo password. Omit to keep unchanged, `""` to clear |
@@ -208,20 +281,26 @@ Remove a host from configuration.
 
 | Parameter | Type | Required | Default | Description |
 |-----------|------|----------|---------|-------------|
-| `host_name` | str | Yes | - | Host key (`user@host`) or alias |
+| `host` | str | Yes | - | The configured host to remove: its `user@host` key or its alias |
 
 **Returns:** Operation status dictionary
 
 ---
 
 ### ssh_host_disconnect
-Disconnect from the current host.
+Close the SSH connection to one host, or to all hosts when `host` is omitted. Other
+connections stay open. A command still running on a closed connection keeps running on
+the host, but its output is no longer collected.
 
 | Parameter | Type | Required | Default | Description |
 |-----------|------|----------|---------|-------------|
-| (none) | - | - | - | - |
+| `host` | str | No | None | The connected host to disconnect (alias or `user@host` key). Omit to close **all** open connections |
 
-**Returns:** Disconnection status
+**Returns:** `{'status': 'success', 'was_connected', 'disconnected_from': [...], 'still_open': [...], 'message'}`.
+`disconnected_from` and `still_open` are lists of host names (what to pass as `host`).
+`was_connected` is `false` when there was nothing to close, which includes a configured
+host that is not connected. `{'status': 'error', 'error', 'still_open'}` if `host` is
+unknown.
 
 ---
 
@@ -238,6 +317,7 @@ afterward. Only `runtime_timeout` ever kills. See
 
 | Parameter | Type | Required | Default | Description |
 |-----------|------|----------|---------|-------------|
+| `host` | str | Yes | - | Connected host: alias or `user@host` key |
 | `command` | str | Yes | - | Command to execute |
 | `io_timeout` | float | No | 60.0 | Inactivity (silence) timeout in seconds - does NOT kill the remote command |
 | `wait_timeout` | float | No | None | Total elapsed wait in seconds, regardless of output activity - does NOT kill the remote command, same handoff as `io_timeout`. Clamped to the server's per-call wait cap (default 50s, `--max-wait`/`MCP_SSH_MAX_WAIT`), in which case the response has `wait_capped: true` and `requested_wait_timeout` |
@@ -254,14 +334,18 @@ A single call never blocks longer than the wait cap (default 50s), because many 
 ---
 
 ### ssh_cmd_check_status
-Wait, then check the status of a command started with `ssh_cmd_run`.
+Wait, then check the status of a command started with `ssh_cmd_run`, or of a tool call
+that answered `in_progress`. It takes no `host`: a handle ID is unique across all
+connections, so the server finds the host from it.
 
 | Parameter | Type | Required | Default | Description |
 |-----------|------|----------|---------|-------------|
-| `handle_id` | int | Yes | - | Command handle ID (the `handle_id` field from `ssh_cmd_run`'s response) |
+| `handle_id` | int | Yes | - | Handle ID: the `handle_id` field from `ssh_cmd_run`'s response, or from an `in_progress` response |
 | `wait_seconds` | float | No | 5.0 | Seconds to wait before checking (ends early when an operation finishes). Clamped to the per-call wait cap (default 50s); `waited_seconds` in the response shows the wait actually applied. Short waits (1-10s) with repeated polling work best. |
 
-**Returns:** Dictionary with `status`, `exit_code`, `pid`, output metadata
+**Returns:** Dictionary with `status`, `exit_code`, `pid`, output metadata and `ran_on`.
+For an operation handle (from an `in_progress` response): `status` is `running`,
+`completed` (with `result`, the tool's normal response) or `failed` (with `error`).
 
 **Status values:** `completed` (finished, `exit_code` populated - including a command
 that survived an `io_timeout`/`wait_timeout`, since background monitoring keeps watching
@@ -274,12 +358,17 @@ code, e.g. an unexpected error, but a live check now confirms the remote process
 longer running - terminal, but the real exit code was never observed and cannot be
 recovered), `unknown_still_running` (rare fallback, same caveat - a live check confirms
 the remote command is still actually running - not a failure, call this tool again to
-keep checking), `not_found` (handle doesn't exist - handles don't survive reconnects)
+keep checking), `not_found` (no open connection has this handle; the response's `error`
+explains: a handle is gone once its connection was closed or lost, after a reconnect to
+that host, or once `ssh_cmd_clear_history` removed it)
+
+A PID is not accepted here since 2.0.0 (up to 1.7 an unknown handle was also tried as a
+background task's PID). Use `ssh_task_status(host=..., pid=..., wait_seconds=...)`.
 
 ---
 
 ### ssh_cmd_kill
-Terminate a running command.
+Terminate a running command. No `host`: the server finds it from the `handle_id`.
 
 | Parameter | Type | Required | Default | Description |
 |-----------|------|----------|---------|-------------|
@@ -296,7 +385,7 @@ signal alone was sufficient, the process was already gone, or `force=False`.
 ---
 
 ### ssh_cmd_output
-Retrieve output from a command.
+Retrieve output from a command. No `host`: the server finds it from the `handle_id`.
 
 | Parameter | Type | Required | Default | Description |
 |-----------|------|----------|---------|-------------|
@@ -310,7 +399,9 @@ Retrieve output from a command.
 ---
 
 ### ssh_cmd_history
-Get command execution history.
+Get command execution history: of one connected host, or of all open connections
+merged by start time when `host` is omitted. The history of a connection that was
+closed or lost is gone with it.
 
 | Parameter | Type | Required | Default | Description |
 |-----------|------|----------|---------|-------------|
@@ -320,19 +411,22 @@ Get command execution history.
 | `reverse` | bool | No | False | Reverse chronological order |
 | `pattern` | str | No | None | Filter by command pattern |
 | `include_internal` | bool | No | True | Include the commands other tools ran internally (e.g. the steps of a sudo file write, the OS probe at connect). `False` shows only commands run with `ssh_cmd_run`/`ssh_task_launch` |
+| `host` | str | No | None | A connected host (alias or `user@host` key). Omit for all open connections |
 
-**Returns:** List of command history entries, each with `handle_id` (also as `id`) and `origin` (`user`, an internal origin, or `operation` for a handed-off tool call)
+**Returns:** List of command history entries, each with `host` (the connection the command ran on), `handle_id` (also as `id`; unique across all connections) and `origin` (`user`, an internal origin, or `operation` for a handed-off tool call)
 
 ---
 
 ### ssh_cmd_clear_history
-Clear command history.
+Clear the command history of one connected host, or of all open connections when
+`host` is omitted. Finished long-running operations are removed too; ones still
+running stay, so they can still be polled.
 
 | Parameter | Type | Required | Default | Description |
 |-----------|------|----------|---------|-------------|
-| (none) | - | - | - | - |
+| `host` | str | No | None | A connected host (alias or `user@host` key). Omit for all open connections |
 
-**Returns:** Clear status dictionary
+**Returns:** `{'status': 'success', 'message', 'cleared_entries'}`
 
 ---
 
@@ -343,6 +437,7 @@ Launch a command in the background.
 
 | Parameter | Type | Required | Default | Description |
 |-----------|------|----------|---------|-------------|
+| `host` | str | Yes | - | Connected host: alias or `user@host` key |
 | `command` | str | Yes | - | Command to execute |
 | `use_sudo` | bool | No | False | Run with sudo |
 | `stdout_log` | str | No | Auto | Path for stdout log |
@@ -360,6 +455,7 @@ Check status of a background task.
 
 | Parameter | Type | Required | Default | Description |
 |-----------|------|----------|---------|-------------|
+| `host` | str | Yes | - | Connected host: alias or `user@host` key |
 | `pid` | int | Yes | - | Process ID to check |
 | `wait_seconds` | float | No | 0 | Wait up to this long for the process to exit before answering; returns early when it is gone. Clamped to the server's wait cap (50 s). Since 1.7.1 |
 
@@ -374,6 +470,7 @@ Terminate a background task.
 
 | Parameter | Type | Required | Default | Description |
 |-----------|------|----------|---------|-------------|
+| `host` | str | Yes | - | Connected host: alias or `user@host` key |
 | `pid` | int | Yes | - | Process ID to kill |
 | `signal` | int | No | 15 | Signal to send |
 | `use_sudo` | bool | No | False | Use sudo for kill |
@@ -395,6 +492,7 @@ Get file or directory metadata.
 
 | Parameter | Type | Required | Default | Description |
 |-----------|------|----------|---------|-------------|
+| `host` | str | Yes | - | Connected host: alias or `user@host` key |
 | `path` | str | Yes | - | Path to file/directory |
 
 There is no `use_sudo` here (the check goes over SFTP as the login user). For a path
@@ -413,6 +511,7 @@ This tool reads raw bytes using SFTP and decodes them client-side, bypassing any
 
 | Parameter | Type | Required | Default | Description |
 |-----------|------|----------|---------|-------------|
+| `host` | str | Yes | - | Connected host: alias or `user@host` key |
 | `file_path` | str | Yes | - | Path to file to read |
 | `encoding` | str | No | "utf-8" | Character encoding to use |
 | `max_size` | int | No | 10MB | Maximum file size (0 for no limit) |
@@ -432,6 +531,7 @@ Create a new file or overwrite/append to an existing file with specified content
 
 | Parameter | Type | Required | Default | Description |
 |-----------|------|----------|---------|-------------|
+| `host` | str | Yes | - | Connected host: alias or `user@host` key |
 | `file_path` | str | Yes | - | Path to write |
 | `content` | str | Yes | - | Content to write |
 | `append` | bool | No | False | Append instead of overwrite |
@@ -448,6 +548,7 @@ Transfer files between local and remote.
 
 | Parameter | Type | Required | Default | Description |
 |-----------|------|----------|---------|-------------|
+| `host` | str | Yes | - | Connected host: alias or `user@host` key |
 | `direction` | str | Yes | - | "upload" or "download" |
 | `local_path` | str | Yes | - | Local file path |
 | `remote_path` | str | Yes | - | Remote file path |
@@ -471,6 +572,7 @@ Copy a file on the remote system.
 
 | Parameter | Type | Required | Default | Description |
 |-----------|------|----------|---------|-------------|
+| `host` | str | Yes | - | Connected host: alias or `user@host` key |
 | `source_path` | str | Yes | - | Source file path |
 | `destination_path` | str | Yes | - | Destination path |
 | `append_timestamp` | bool | No | False | Insert a timestamp before the destination's extension (`/etc/hosts.bak` becomes `/etc/hosts.20260704T153045.bak`) - handy for backups before an edit |
@@ -485,6 +587,7 @@ Move or rename a file or directory.
 
 | Parameter | Type | Required | Default | Description |
 |-----------|------|----------|---------|-------------|
+| `host` | str | Yes | - | Connected host: alias or `user@host` key |
 | `source` | str | Yes | - | Source path |
 | `destination` | str | Yes | - | Destination path |
 | `overwrite` | bool | No | False | Overwrite destination if it exists |
@@ -499,6 +602,7 @@ Search for lines matching a pattern.
 
 | Parameter | Type | Required | Default | Description |
 |-----------|------|----------|---------|-------------|
+| `host` | str | Yes | - | Connected host: alias or `user@host` key |
 | `file_path` | str | Yes | - | File to search |
 | `pattern` | str | Yes | - | Search pattern |
 | `regex` | bool | No | False | Treat `pattern` as a regular expression (otherwise literal text) |
@@ -513,6 +617,7 @@ Get surrounding context for a line.
 
 | Parameter | Type | Required | Default | Description |
 |-----------|------|----------|---------|-------------|
+| `host` | str | Yes | - | Connected host: alias or `user@host` key |
 | `file_path` | str | Yes | - | File path |
 | `match_line` | str | Yes | - | Line to find |
 | `context` | int | No | 3 | Lines of context |
@@ -529,6 +634,7 @@ and a `use_sudo` edit keeps the file's owner and mode.
 
 | Parameter | Type | Required | Default | Description |
 |-----------|------|----------|---------|-------------|
+| `host` | str | Yes | - | Connected host: alias or `user@host` key |
 | `file_path` | str | Yes | - | File path |
 | `match_line` | str | Yes | - | Exact line content to match and replace |
 | `new_line` | str | Yes | - | Replacement line |
@@ -544,6 +650,7 @@ Replace a unique line with one or more new lines (or delete it, with an empty li
 
 | Parameter | Type | Required | Default | Description |
 |-----------|------|----------|---------|-------------|
+| `host` | str | Yes | - | Connected host: alias or `user@host` key |
 | `file_path` | str | Yes | - | File path |
 | `match_line` | str | Yes | - | Exact line content to match and replace |
 | `new_lines` | list[str] | Yes | - | Lines to insert in place of the match (`[]` deletes the line) |
@@ -559,6 +666,7 @@ Insert lines after a matching line.
 
 | Parameter | Type | Required | Default | Description |
 |-----------|------|----------|---------|-------------|
+| `host` | str | Yes | - | Connected host: alias or `user@host` key |
 | `file_path` | str | Yes | - | File path |
 | `match_line` | str | Yes | - | Line to match |
 | `lines_to_insert` | list | Yes | - | Lines to insert |
@@ -574,6 +682,7 @@ Delete a line matching a unique content string.
 
 | Parameter | Type | Required | Default | Description |
 |-----------|------|----------|---------|-------------|
+| `host` | str | Yes | - | Connected host: alias or `user@host` key |
 | `file_path` | str | Yes | - | File path |
 | `match_line` | str | Yes | - | Exact line content to match and delete |
 | `use_sudo` | bool | No | False | Use sudo |
@@ -592,6 +701,7 @@ is chosen automatically by remote OS: `tar.gz` on Linux/macOS, `zip` on Windows.
 
 | Parameter | Type | Required | Default | Description |
 |-----------|------|----------|---------|-------------|
+| `host` | str | Yes | - | Connected host: alias or `user@host` key |
 | `direction` | str | Yes | - | `"upload"` (local to remote) or `"download"` (remote to local) |
 | `local_path` | str | Yes | - | Local directory path |
 | `remote_path` | str | Yes | - | Remote directory path |
@@ -608,6 +718,7 @@ Create a directory.
 
 | Parameter | Type | Required | Default | Description |
 |-----------|------|----------|---------|-------------|
+| `host` | str | Yes | - | Connected host: alias or `user@host` key |
 | `path` | str | Yes | - | Directory path |
 | `use_sudo` | bool | No | False | Use sudo |
 | `mode` | int | No | 0o755 | Directory permissions |
@@ -621,6 +732,7 @@ Remove a directory.
 
 | Parameter | Type | Required | Default | Description |
 |-----------|------|----------|---------|-------------|
+| `host` | str | Yes | - | Connected host: alias or `user@host` key |
 | `path` | str | Yes | - | Directory path |
 | `use_sudo` | bool | No | False | Use sudo |
 | `recursive` | bool | No | False | Remove recursively |
@@ -634,6 +746,7 @@ List directory contents.
 
 | Parameter | Type | Required | Default | Description |
 |-----------|------|----------|---------|-------------|
+| `host` | str | Yes | - | Connected host: alias or `user@host` key |
 | `path` | str | Yes | - | Directory path |
 
 **Returns:** List of filenames
@@ -645,6 +758,7 @@ List directory contents recursively with detailed information.
 
 | Parameter | Type | Required | Default | Description |
 |-----------|------|----------|---------|-------------|
+| `host` | str | Yes | - | Connected host: alias or `user@host` key |
 | `path` | str | Yes | - | Directory path |
 | `max_depth` | int | No | None | Maximum recursion depth (None for unlimited) |
 | `use_sudo` | bool | No | False | Use sudo |
@@ -658,6 +772,7 @@ Recursively search for files matching a filename glob pattern.
 
 | Parameter | Type | Required | Default | Description |
 |-----------|------|----------|---------|-------------|
+| `host` | str | Yes | - | Connected host: alias or `user@host` key |
 | `path` | str | Yes | - | Base directory to search from |
 | `pattern` | str | Yes | - | Glob pattern (e.g., `*.txt`) |
 | `max_depth` | int | No | None | Maximum recursion depth (None for unlimited) |
@@ -673,6 +788,7 @@ Search file contents (grep-like).
 
 | Parameter | Type | Required | Default | Description |
 |-----------|------|----------|---------|-------------|
+| `host` | str | Yes | - | Connected host: alias or `user@host` key |
 | `dir_path` | str | Yes | - | Directory to search in |
 | `pattern` | str | Yes | - | Text or pattern to search for |
 | `regex` | bool | No | False | Treat `pattern` as a regular expression |
@@ -688,6 +804,7 @@ Calculate directory size.
 
 | Parameter | Type | Required | Default | Description |
 |-----------|------|----------|---------|-------------|
+| `host` | str | Yes | - | Connected host: alias or `user@host` key |
 | `path` | str | Yes | - | Directory path |
 
 Sums the regular files the login user can read (no `use_sudo`).
@@ -701,6 +818,7 @@ Delete a directory and contents.
 
 | Parameter | Type | Required | Default | Description |
 |-----------|------|----------|---------|-------------|
+| `host` | str | Yes | - | Connected host: alias or `user@host` key |
 | `path` | str | Yes | - | Directory path |
 | `use_sudo` | bool | No | False | Use sudo |
 | `dry_run` | bool | No | True | Preview without deleting |
@@ -714,6 +832,7 @@ Delete all files matching a pattern under a directory.
 
 | Parameter | Type | Required | Default | Description |
 |-----------|------|----------|---------|-------------|
+| `host` | str | Yes | - | Connected host: alias or `user@host` key |
 | `path` | str | Yes | - | Base directory to search in |
 | `pattern` | str | Yes | - | File pattern to match for deletion (e.g. `*.tmp`) |
 | `dry_run` | bool | No | True | Preview deletion without actually deleting |
@@ -728,6 +847,7 @@ Copy a directory recursively.
 
 | Parameter | Type | Required | Default | Description |
 |-----------|------|----------|---------|-------------|
+| `host` | str | Yes | - | Connected host: alias or `user@host` key |
 | `source_path` | str | Yes | - | Source directory path |
 | `destination_path` | str | Yes | - | Destination directory path |
 | `overwrite` | bool | No | False | Overwrite existing files |
@@ -746,6 +866,7 @@ Create a compressed archive from a directory.
 
 | Parameter | Type | Required | Default | Description |
 |-----------|------|----------|---------|-------------|
+| `host` | str | Yes | - | Connected host: alias or `user@host` key |
 | `source_path` | str | Yes | - | Directory to archive |
 | `archive_path` | str | Yes | - | Path for the created archive |
 | `format` | str | No | "tar.gz" | Archive format |
@@ -767,6 +888,7 @@ Extract a tar or tar.gz archive to a directory (or a `.zip` on Windows).
 
 | Parameter | Type | Required | Default | Description |
 |-----------|------|----------|---------|-------------|
+| `host` | str | Yes | - | Connected host: alias or `user@host` key |
 | `archive_path` | str | Yes | - | Path to the archive file |
 | `destination_path` | str | Yes | - | Directory to extract to |
 | `overwrite` | bool | No | False | Overwrite existing files |
@@ -777,6 +899,11 @@ Extract a tar or tar.gz archive to a directory (or a `.zip` on Windows).
 ---
 
 ## Common Parameters
+
+### host
+Every tool that acts on a remote machine takes `host` as its first parameter: the
+alias or `user@host` key of a host connected with `ssh_conn_connect`. There is no
+default and no "current" host. See [The `host` Parameter](#the-host-parameter).
 
 ### use_sudo
 Many tools support the `use_sudo` parameter for privileged operations:
@@ -817,6 +944,6 @@ Common status values returned by tools:
 | `cwd_not_found` | `ssh_cmd_run`'s `cwd` doesn't exist; nothing was run |
 | `sudo_required` | sudo needs a password and none is configured |
 | `runtime_timeout` | Total runtime exceeded limit |
-| `busy` | Another command or operation is running |
+| `busy` | Another command or operation is running on the same host |
 | `killed` | Process was terminated |
 | `already_exited` | Process already finished |

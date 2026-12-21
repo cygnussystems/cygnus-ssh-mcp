@@ -341,3 +341,49 @@ def test_worker_threads_start_without_a_current_connection(two_hosts):
     thread.start()
     thread.join()
     assert seen == [None]
+
+
+# --- found by the docs review (2026-12-21) ---
+
+@pytest.fixture
+def nothing_open(monkeypatch, tmp_path):
+    monkeypatch.setattr(server, 'host_manager', SshHostManager(config_path=tmp_path / "hosts.toml"))
+    host_default.use_connection(monkeypatch, None)
+    return server.host_manager
+
+
+@pytest.mark.asyncio
+async def test_a_call_without_host_is_told_what_is_open(two_hosts):
+    text = await error('ssh_cmd_run', {'command': 'id'})
+    assert "needs 'host'" in text and 'NUC' in text and 'LENOVO' in text
+    assert 'ssh_conn_connect' in text
+    assert two_hosts[0].commands == [] and two_hosts[1].commands == []
+
+
+@pytest.mark.asyncio
+async def test_missing_host_on_add_host_gets_no_connection_hint(two_hosts):
+    text = await error('ssh_conn_add_host', {'user': 'u', 'password': 'S3cret!'})
+    assert "needs 'host'" in text and 'Open connections' not in text and 'S3cret' not in text
+
+
+@pytest.mark.asyncio
+async def test_history_with_nothing_connected_is_not_an_error(nothing_open):
+    assert len(server.conns) == 0
+    async with Client(server.mcp) as client:
+        await host_default.call_without_default(client, 'ssh_cmd_history', {})
+    assert (await call('ssh_cmd_clear_history', {}))['status'] == 'success'
+
+
+@pytest.mark.asyncio
+async def test_host_remove_accepts_an_alias(nothing_open):
+    nothing_open.add_host(user='u', host='h.example', port=22, password='pw', alias='box')
+    assert (await call('ssh_host_remove', {'host': 'box'}))['status'] == 'success'
+    assert nothing_open.hosts == {}
+    assert (await call('ssh_host_remove', {'host': 'box'}))['status'] == 'error'
+
+
+@pytest.mark.asyncio
+async def test_check_status_with_a_pid_points_to_task_status(two_hosts):
+    result = await call('ssh_cmd_check_status', {'handle_id': 4242, 'wait_seconds': 0.1})
+    assert result['status'] == 'not_found' and 'ssh_task_status' in result['error']
+    assert 'is_background_task' not in result

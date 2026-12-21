@@ -166,7 +166,9 @@ except Exception as e:
     sys.exit(1)
 
 
-mcp.add_middleware(ParameterNameMiddleware())
+mcp.add_middleware(ParameterNameMiddleware(
+    missing_hints={'host': lambda: ("'host' is the connected host this call is for: the alias or "
+                                    "'user@host' given to ssh_conn_connect. " + _open_connections_text())}))
 
 # The open connections. `conns.client` is the SSH client of the host the running call
 # named - see connections.py. There is no "current host" between calls.
@@ -757,6 +759,8 @@ def _operation_status_response(op, waited):
         'ended': op.end_ts.isoformat() if op.end_ts else None,
         'timestamp': datetime.now(UTC).isoformat(),
     }
+    if getattr(op, 'host', None):
+        response['ran_on'] = op.host
     if response['status'] == 'running':
         progress = op.progress.snapshot()
         if progress:
@@ -1390,10 +1394,8 @@ async def ssh_host_use_config(
     Switch which host configuration file ssh_host_list, ssh_conn_connect,
     ssh_conn_add_host, ssh_host_update, and ssh_host_remove all operate against, for
     the rest of this session (or until you call this again) - not just for one call.
-    This is the same "one active thing at a time" model ssh_conn_connect uses for SSH
-    connections, applied to host configuration files instead; the two are completely
-    independent (switching config files doesn't affect any current SSH connection,
-    and vice versa).
+    One config file is active at a time. That is independent of the SSH connections:
+    switching config files doesn't close or change any open connection, and vice versa.
 
     Use this when you want to browse or use hosts from a different TOML file than
     the server's default - e.g. a separate list of hosts for a different
@@ -1499,7 +1501,7 @@ async def ssh_host_list() -> dict:
 
 @ssh_tool()
 async def ssh_host_remove(
-    host: Annotated[str, Field(description="The 'user@hostname' key of the configured host to remove")]
+    host: Annotated[str, Field(description="The configured host to remove: its 'user@hostname' key or its alias")]
 ) -> dict:
     """
     Remove a host configuration from the host configuration TOML file (see
@@ -1515,7 +1517,13 @@ async def ssh_host_remove(
     """
     host_name = host
     try:
-        if host_manager.remove_host(host_name):
+        try:
+            host_key, _ = host_manager.resolve_host(host_name)   # key or alias
+        except SshError as e:
+            if 'Duplicate alias' in str(e):
+                raise
+            host_key = host_name
+        if host_manager.remove_host(host_key):
             return {
                 'status': 'success',
                 'message': f"Host configuration for '{host_name}' removed",
@@ -2257,16 +2265,11 @@ async def ssh_cmd_check_status(
       failure - call this tool again to keep checking.
 
     Other:
-    - 'not_found': the handle_id doesn't exist (may be from a previous connection - handles don't
-      survive reconnects, but background task PIDs from ssh_task_launch do).
+    - 'not_found': no open connection has this handle_id. A handle lives in its connection:
+      it is gone once that host is disconnected, lost or reconnected. A background-task
+      PID from ssh_task_launch is not a handle: use ssh_task_status(host, pid) for it.
     - 'unknown': the handle exists but its metadata is missing from history (rare, internal
       inconsistency) - treat like 'not_found'.
-
-    Fallback behavior: if `handle_id` doesn't match any ssh_cmd_run handle, this tool
-    also tries treating it as a raw background-task PID (same as ssh_task_status) and,
-    if that succeeds, returns `{'pid', 'status': 'running'/'exited'/'invalid'/'error',
-    'is_background_task': True, ...}` instead - a DIFFERENT status vocabulary than the
-    one above. Prefer ssh_task_status directly for PIDs to avoid ambiguity.
 
     Returns:
         `{'handle_id', 'waited_seconds', 'status', 'exit_code', 'pid',
@@ -2398,23 +2401,8 @@ async def ssh_cmd_check_status(
                 }
                 
         except Exception as inner_e:
-            # If we can't get the output, check if it's a background task by PID
-            if isinstance(inner_e, SshError) and "No command handle" in str(inner_e):
-                # Try to check if this is a PID instead
-                try:
-                    status = conns.client.task_status(handle_id)
-                    return {
-                        'pid': handle_id,
-                        'waited_seconds': wait_seconds,
-                        'status': status,
-                        'timestamp': datetime.now(UTC).isoformat(),
-                        'is_background_task': True
-                    }
-                except Exception:
-                    # Not a valid PID either
-                    pass
-            
-            # If we get here, the handle/PID doesn't exist or another error occurred
+            # The handle doesn't exist (any more) or another error occurred. A PID is
+            # not tried here since 2.0.0: ssh_task_status(host, pid) is the tool for it.
             return {
                 'handle_id': handle_id,
                 'waited_seconds': wait_seconds,
@@ -2497,8 +2485,6 @@ async def ssh_cmd_clear_history(
         Dictionary with operation status
     """
     targets = [_connection_for(host)] if host else conns.all()
-    if not targets:
-        raise SshError(_not_connected_message())
     labels = {c.label for c in targets}
 
     try:
@@ -2557,9 +2543,8 @@ async def ssh_cmd_history(
         - stderr: Stderr snippet (if include_output=True) - often the more useful stream for a
           failed command; retrieved the same way ssh_cmd_output(stream='stderr') would
     """
+    # With nothing connected there is still the history of handed-off operations
     targets = [_connection_for(host)] if host else conns.all()
-    if not targets:
-        raise SshError(_not_connected_message())
     clients = {c.label: c.client for c in targets}
 
     try:

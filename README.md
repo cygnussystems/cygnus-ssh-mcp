@@ -373,6 +373,8 @@ Just say:
 
 > "Find all .log files larger than 100MB in /var/log"
 
+> "Connect to WEB1 and WEB2 and tell me where their nginx configuration differs"
+
 It handles multi-step jobs just as easily - install packages, edit configs, open
 firewall ports, and restart services, all in one request:
 
@@ -449,6 +451,12 @@ Full details, capability list, and current gaps:
 This server gives an AI agent a shell - and, where sudo works, root - on every host
 you configure. Read [SECURITY.md](SECURITY.md) for the full threat model; in short:
 
+- **Several connections, each opened explicitly.** Since 2.0.0 several hosts can be
+  connected at the same time (at most 8). A connection is only opened by an explicit
+  `ssh_conn_connect`; nothing connects on its own. Every call that acts on a remote
+  machine names its host, and its result says where it ran (`ran_on`), so a command
+  can't land on whichever host happens to be connected.
+
 - **Least privilege on the hosts.** Connect as a dedicated non-root user with scoped
   sudo (or none), using a dedicated SSH key rather than your personal one. Configure
   only the hosts the agent needs.
@@ -472,8 +480,37 @@ you configure. Read [SECURITY.md](SECURITY.md) for the full threat model; in sho
 |----------|--------|
 | `MCP_SSH_MAX_WAIT` | Max seconds one `ssh_cmd_run` call blocks before handing off (default 50; `0` = no cap). Same as `--max-wait`. |
 | `MCP_SSH_MAX_OUTPUT` / `MCP_SSH_INLINE_OUTPUT` / `MCP_SSH_OUTPUT_MEMORY` | Output memory limits. Same as `--max-output` / `--inline-output` / `--output-memory`. |
+| `MCP_SSH_TOOLS` | Which tools are offered: `all` (default) or a comma-separated list of groups. Same as `--tools`; see [Tool groups](#tool-groups). |
 | `MCP_SSH_HOST_KEY_POLICY` | Default host-key policy: `accept-new` (default), `strict`, or `off` (unsafe). |
 | `MCP_SSH_KNOWN_HOSTS` | The server's own known-hosts file (default `~/.mcp_ssh_known_hosts`). |
+
+### Tool groups
+
+All 46 tools are offered by default. A client that loads every tool description up
+front can be given fewer (2.0.0+): `--tools` (or `MCP_SSH_TOOLS`) takes `all` or a
+comma-separated list of groups. `core` is always on.
+
+| Group | Tools | What is in it |
+|-------|-------|---------------|
+| `core` (always on) | 20 | Connecting, host settings, `ssh_cmd_run` and following a command (`ssh_cmd_check_status`, `ssh_cmd_output`, `ssh_cmd_kill`), background tasks, `ssh_file_transfer`, `list_tools` |
+| `history` | 2 | `ssh_cmd_history`, `ssh_cmd_clear_history` |
+| `files` | 11 | Reading, writing and line editing of files: every `ssh_file_*` tool except `ssh_file_transfer` |
+| `dirs` | 11 | Every `ssh_dir_*` tool, including `ssh_dir_transfer` |
+| `archives` | 2 | `ssh_archive_create`, `ssh_archive_extract` |
+
+```json
+{
+  "mcpServers": {
+    "ssh": {
+      "command": "cygnus-ssh-mcp",
+      "args": ["--tools", "core,files"]
+    }
+  }
+}
+```
+
+This offers 31 tools: `core` and `files`. A tool that is left out does not exist for
+the client. An unknown group name stops the server at startup.
 
 ---
 
@@ -501,6 +538,30 @@ environment.
 
 ---
 
+### Several Hosts at Once
+
+Connect each host once; the connections stay open side by side (at most 8). Every
+call names the host it is for, and every result says where it ran.
+
+```python
+ssh_conn_connect(host="web1")
+ssh_conn_connect(host="web2")             # web1 stays open
+
+ssh_cmd_run(host="web1", command="nginx -v")
+ssh_cmd_run(host="web2", command="nginx -v")   # result has "ran_on": "web2"
+
+ssh_conn_status()                         # lists the open connections
+ssh_host_disconnect(host="web2")          # close one; without host: close all
+```
+
+There is no "current" host. A call without `host`, to an unknown host, or to a host
+that isn't connected fails and runs nothing. A long transfer on one host does not
+block a command on another. See
+[Working with Several Hosts](docs/35-multiple-hosts.md), and
+[Upgrading from 1.x to 2.0](docs/90-upgrading.md) if you used an earlier version.
+
+---
+
 ### Line-Level File Editing
 
 Edit config files with surgical precision—no download/upload needed.
@@ -508,6 +569,7 @@ Edit config files with surgical precision—no download/upload needed.
 ```python
 # Replace a single line
 ssh_file_replace_line(
+    host="web",
     file_path="/etc/nginx/nginx.conf",
     match_line="worker_connections 1024;",
     new_line="worker_connections 4096;"
@@ -515,6 +577,7 @@ ssh_file_replace_line(
 
 # Insert lines after a match
 ssh_file_insert_lines_after_match(
+    host="web",
     file_path="/etc/hosts",
     match_line="# Custom entries",
     lines_to_insert=["192.168.1.10 app.local", "192.168.1.11 db.local"]
@@ -531,13 +594,13 @@ Launch long-running processes and check back later.
 
 ```python
 # Start a backup (returns immediately)
-ssh_task_launch(command="./backup.sh", stdout_log="/var/log/backup.log")
+ssh_task_launch(host="web", command="./backup.sh", stdout_log="/var/log/backup.log")
 
 # Check status anytime
-ssh_task_status(pid=12345)  # → 'running' or 'exited'
+ssh_task_status(host="web", pid=12345)  # → 'running' or 'exited'
 
 # Kill if needed
-ssh_task_kill(pid=12345, force=True)
+ssh_task_kill(host="web", pid=12345, force=True)
 ```
 
 ---
@@ -547,9 +610,9 @@ ssh_task_kill(pid=12345, force=True)
 The file, directory, archive, command and task tools take `use_sudo`. Passwordless sudo is tried first; otherwise the configured password is sent to `sudo` over the SSH channel's input - never on the command line, so it doesn't show up in the host's process list or in the server's log.
 
 ```python
-ssh_file_write(file_path="/etc/app/config.yaml", content="...", use_sudo=True)
-ssh_dir_mkdir(path="/opt/myapp", use_sudo=True)
-ssh_archive_extract(archive_path="/backup.tar.gz", destination_path="/", use_sudo=True)
+ssh_file_write(host="web", file_path="/etc/app/config.yaml", content="...", use_sudo=True)
+ssh_dir_mkdir(host="web", path="/opt/myapp", use_sudo=True)
+ssh_archive_extract(host="web", archive_path="/backup.tar.gz", destination_path="/", use_sudo=True)
 ```
 
 ---
@@ -560,6 +623,7 @@ Never get stuck on a hanging command - and never lose track of a long one either
 
 ```python
 ssh_cmd_run(
+    host="web",
     command="./long_script.sh",
     io_timeout=60.0,        # Check back in if silent for 60s (does NOT kill it)
     wait_timeout=20.0,      # Or check back in every 20s regardless of activity
@@ -606,24 +670,29 @@ Note: `use_sudo` is ignored on Windows (no sudo equivalent). For elevated operat
 
 ### And Much More...
 
-- **Command history** with output retention and pattern filtering
+- **Command history** with output retention and pattern filtering, across all connected hosts
 - **Recursive directory operations**: search, copy, delete with dry-run
 - **Archive operations**: create and extract tar.gz
 - **System info**: OS version, memory, disk, CPU, uptime
 - **Pattern search**: regex and plain text in files
 - **Alternate host config files**: switch host lists per project/environment without restarting
+- **Tool groups**: offer a client only the groups of tools it needs (`--tools core,files`)
 
 ---
 
 ## All 46 Tools
 
+Every tool that acts on a remote machine takes a required `host` (the alias or
+`user@host` key of a connected host). The [Tools Reference](docs/40-tools-reference.md)
+has every parameter.
+
 ### Connection & Host Management (12 tools)
 
 | Tool | Description |
 |------|-------------|
-| `ssh_conn_connect` | Connect using pre-configured host (by key or alias) |
-| `ssh_conn_is_connected` | Check if SSH connection is active |
-| `ssh_conn_status` | Get connection status (user, host, OS, cwd) |
+| `ssh_conn_connect` | Connect to a pre-configured host (by key or alias); other connections stay open |
+| `ssh_conn_is_connected` | Check that the connection to a host works |
+| `ssh_conn_status` | List the open connections, or one connection's status (user, host, OS, cwd) |
 | `ssh_conn_host_info` | Get detailed system information |
 | `ssh_conn_verify_sudo` | Verify sudo access |
 | `ssh_conn_add_host` | Add new host to configuration |
@@ -631,7 +700,7 @@ Note: `use_sudo` is ignored on Windows (no sudo equivalent). For elevated operat
 | `ssh_host_update` | Update fields on an existing host (rotate password, change port, etc.) in place |
 | `ssh_host_remove` | Remove host from configuration |
 | `ssh_host_use_config` | Switch to an alternate host config file for the session |
-| `ssh_host_disconnect` | Disconnect current session |
+| `ssh_host_disconnect` | Disconnect one host, or all |
 | `list_tools` | List all available tools |
 
 ### Command Execution (6 tools)
@@ -642,8 +711,8 @@ Note: `use_sudo` is ignored on Windows (no sudo equivalent). For elevated operat
 | `ssh_cmd_kill` | Terminate running command |
 | `ssh_cmd_check_status` | Check command status |
 | `ssh_cmd_output` | Retrieve output from command |
-| `ssh_cmd_history` | Get command history with filtering |
-| `ssh_cmd_clear_history` | Clear command history |
+| `ssh_cmd_history` | Get command history with filtering, for one host or all |
+| `ssh_cmd_clear_history` | Clear command history, for one host or all |
 
 ### Background Tasks (3 tools)
 
@@ -725,11 +794,13 @@ Download `cygnus-ssh-skill-<version>.zip` from the
 - [Windows Support](docs/25-windows-support.md)
 - [Alternate Platforms (flex)](docs/26-alternate-platforms.md)
 - [Host Configuration](docs/30-host-configuration.md)
+- [Working with Several Hosts](docs/35-multiple-hosts.md)
 - [Tools Reference](docs/40-tools-reference.md)
 - [Command Execution](docs/50-command-execution.md)
 - [Process Management](docs/60-process-management.md)
 - [Logging](docs/70-logging.md)
 - [Claude Desktop Setup](docs/80-claude-desktop.md)
+- [Upgrading from 1.x to 2.0](docs/90-upgrading.md)
 
 ---
 

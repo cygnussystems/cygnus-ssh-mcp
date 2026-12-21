@@ -52,7 +52,7 @@ Know what that means before you configure it:
   only by the login user and root.
 - **Sudo password fallback.** If a host has a `password` but no `sudo_password`, the
   login password is also used for sudo. Set `sudo_password` explicitly, or use a key
-  and passwordless sudo scoped to what's needed. (2.0 will make the fallback opt-in.)
+  and passwordless sudo scoped to what's needed. (A later release will make the fallback opt-in.)
 - **Host keys are verified** (since 1.7.0). By default the first connection to a host
   records its key in `~/.mcp_ssh_known_hosts` and later connections refuse a
   different key (`host_key_policy = "accept-new"`). Use `"strict"` to allow only hosts

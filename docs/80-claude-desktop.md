@@ -96,6 +96,7 @@ Run directly without installing:
 | `--inline-output BYTES` | Most recent output returned inline per stream by `ssh_cmd_run` (default 32 KB); the rest can be paged with `ssh_cmd_output` |
 | `--output-memory BYTES` | Total output memory across the command history (default 50 MB) |
 | `--max-wait SECONDS` | Max seconds a single `ssh_cmd_run` call blocks before handing off with `status='wait_timeout'` (default 50; `0` disables the cap). Keep it below your MCP client's request timeout - many clients abort tool calls at 60s. |
+| `--tools GROUPS` | Which tools to offer: `all` (default) or a comma-separated list of groups - see [Choosing Which Tools Are Offered](#choosing-which-tools-are-offered). Since 2.0.0 |
 
 ### Environment Variables
 
@@ -103,8 +104,56 @@ Run directly without installing:
 |----------|-------------|
 | `MCP_SSH_MAX_WAIT` | Same as `--max-wait` (the command-line flag wins if both are set) |
 | `MCP_SSH_MAX_OUTPUT` / `MCP_SSH_INLINE_OUTPUT` / `MCP_SSH_OUTPUT_MEMORY` | Same as `--max-output` / `--inline-output` / `--output-memory` |
+| `MCP_SSH_TOOLS` | Same as `--tools` (the command-line flag wins if both are set) |
 | `MCP_SSH_HOST_KEY_POLICY` | Default host-key policy for hosts that don't set one: `accept-new` (default), `strict` or `off` - see [Host Key Verification](30-host-configuration.md#host-key-verification) |
 | `MCP_SSH_KNOWN_HOSTS` | Path of the server's own known-hosts file (default `~/.mcp_ssh_known_hosts`) |
+
+### Choosing Which Tools Are Offered
+
+The server offers all 46 tools by default. Some clients load every tool's description
+into the model's context up front; for those you can offer fewer (since 2.0.0).
+`--tools` or `MCP_SSH_TOOLS` takes `all` or a comma-separated list of groups. `core`
+is always on, so `--tools files` and `--tools core,files` mean the same.
+
+| Group | Tools | What is in it |
+|-------|-------|---------------|
+| `core` (always on) | 20 | Connecting, host settings, `ssh_cmd_run` and following a command (`ssh_cmd_check_status`, `ssh_cmd_output`, `ssh_cmd_kill`), background tasks, `ssh_file_transfer`, `list_tools` |
+| `history` | 2 | `ssh_cmd_history`, `ssh_cmd_clear_history` |
+| `files` | 11 | Reading, writing and line editing of files: every `ssh_file_*` tool except `ssh_file_transfer` |
+| `dirs` | 11 | Every `ssh_dir_*` tool, including `ssh_dir_transfer` |
+| `archives` | 2 | `ssh_archive_create`, `ssh_archive_extract` |
+
+```json
+{
+  "mcpServers": {
+    "ssh": {
+      "command": "cygnus-ssh-mcp",
+      "args": ["--config", "/path/to/.mcp_ssh_hosts.toml", "--tools", "core,files"]
+    }
+  }
+}
+```
+
+This offers 31 tools. The same with the environment variable:
+
+```json
+{
+  "mcpServers": {
+    "ssh": {
+      "command": "cygnus-ssh-mcp",
+      "args": ["--config", "/path/to/.mcp_ssh_hosts.toml"],
+      "env": {
+        "MCP_SSH_TOOLS": "core,files"
+      }
+    }
+  }
+}
+```
+
+A tool that is left out is not registered: it is missing from the client's tool list
+and from `list_tools`. Without `dirs`, for example, list a directory with
+`ssh_cmd_run` and `ls`. An unknown group name stops the server at startup (exit code
+2); the log names the valid groups.
 
 ---
 
@@ -153,7 +202,7 @@ After configuring, restart Claude Desktop. You should see:
 ```
 User: Connect to prod and show me the system info
 
-Claude: [Uses ssh_conn_connect and ssh_conn_host_info]
+Claude: [Uses ssh_conn_connect(host="prod") and ssh_conn_host_info(host="prod")]
 Connected to prod.example.com. Here's the system information:
 - OS: Debian 12
 - CPU: 4 cores
@@ -231,6 +280,10 @@ Read the [security model](https://github.com/cygnussystems/cygnus-ssh-mcp/blob/m
 
 ## Example Interactions
 
+Several hosts can be connected at the same time. Claude connects each one once and
+names the host on every tool call; see
+[Working with Several Hosts](35-multiple-hosts.md).
+
 ### Basic Server Management
 ```
 User: Connect to prod and check disk space
@@ -258,11 +311,22 @@ Claude: [Uses ssh_cmd_run with sudo]
 Restarted nginx service. Current status: active (running)
 ```
 
+### Two Hosts at Once
+```
+User: Is the nginx version on dev the same as on prod?
+
+Claude: [Connects to dev as well; prod stays connected. Runs nginx -v on both]
+Yes: both run nginx 1.22.1.
+```
+
 ---
 
 ## Multiple Servers
 
-You can configure multiple SSH MCP server instances for different environments:
+One server instance is enough to work on several hosts: since 2.0.0 it keeps up to 8
+connections open at the same time (see
+[Working with Several Hosts](35-multiple-hosts.md)). Separate instances are still
+useful to keep host lists apart, for example for different environments:
 
 ```json
 {
@@ -279,4 +343,4 @@ You can configure multiple SSH MCP server instances for different environments:
 }
 ```
 
-Each instance holds its own connection, so this is also how to work on two hosts at once. Or use a single server with all hosts in one config file and use aliases to distinguish them - or switch host files within a session with `ssh_host_use_config`.
+Each instance has its own connections and its own host file. Or use a single server with all hosts in one config file and use aliases to distinguish them - or switch host files within a session with `ssh_host_use_config`.

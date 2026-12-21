@@ -8,7 +8,11 @@ The SSH MCP Server provides robust command execution capabilities with timeout h
 
 ### ssh_cmd_run (Primary Tool)
 
-The main tool for executing commands on the remote host.
+The main tool for executing commands on a remote host. Like every tool that acts on a
+remote machine, it takes a required `host`: the alias or `user@host` key of a host
+connected with `ssh_conn_connect` (see
+[Working with Several Hosts](35-multiple-hosts.md)). The examples on this page use a
+host with the alias `prod`.
 
 **Features:**
 - Executes commands with configurable timeouts
@@ -19,6 +23,7 @@ The main tool for executing commands on the remote host.
 **Example:**
 ```
 ssh_cmd_run(
+    host="prod",
     command="ls -la /var/log",
     io_timeout=30.0,
     runtime_timeout=60.0,
@@ -63,7 +68,7 @@ To combine steps, put them in one command (`cd /srv/app && git pull && make`), o
 use the `cwd` parameter:
 
 ```
-ssh_cmd_run(command="make test", cwd="/srv/app")
+ssh_cmd_run(host="prod", command="make test", cwd="/srv/app")
 ```
 
 `cwd` applies to that call only and **fails closed**: if the directory doesn't exist,
@@ -196,7 +201,7 @@ only one that ever kills).
 | `wait_timeout` | `wait_timeout` elapsed regardless of activity - remote command was **not** killed, genuinely still running (same as `io_timeout`) | N/A |
 | `runtime_timeout` | `runtime_timeout` exceeded - an attempt was made to kill the remote command | N/A |
 | `sudo_required` | Sudo access needed but not available | N/A |
-| `busy` | Another `ssh_cmd_run` is still waiting, or another tool's operation is still running | N/A |
+| `busy` | Another `ssh_cmd_run` is still waiting on the same host, or another tool's operation is still running there | N/A |
 | `error` | Unexpected failure. A dropped connection is reported as `CONNECTION_LOST` with `error_type: "connection_lost"` | N/A |
 
 ### `ssh_cmd_check_status` response `status` field
@@ -208,7 +213,7 @@ only one that ever kills).
 | `killed` | The remote process was confirmed terminated (e.g. `runtime_timeout` killed it, or a prior `ssh_cmd_kill` call found it already gone) - `exit_code` is not known, but treat this as terminal, same as `completed` |
 | `completed_exit_code_unknown` | Rare fallback: monitoring stopped without a confirmed exit code (e.g. an unexpected error/lost connection during background monitoring) and a live check now confirms the remote process is no longer running - terminal, but the real exit code was never observed and cannot be recovered |
 | `unknown_still_running` | Rare fallback (same caveat as `completed_exit_code_unknown`) - a live check confirms the remote command is still actually running - not a failure, call this tool again to keep checking |
-| `not_found` | The `handle_id` doesn't exist (handles don't survive reconnects) |
+| `not_found` | No open connection has this `handle_id`. A handle is gone once its connection was closed or lost, after a reconnect to that host, or once `ssh_cmd_clear_history` removed it; the response's `error` says so. A PID is not accepted here: use `ssh_task_status(host=..., pid=...)` |
 
 ### `ssh_cmd_kill` response `result` field
 
@@ -248,6 +253,8 @@ Note this is a separate field (`result`, not `status`) on the `ssh_cmd_kill` res
   `ssh_file_read`, or use `ssh_task_launch`.
 
 ### Retrieving Output
+`ssh_cmd_output`, `ssh_cmd_check_status` and `ssh_cmd_kill` take no `host`: a handle ID
+is unique across all connections, so the server finds the host from it.
 ```
 # Last N lines of stdout (default: last 50)
 ssh_cmd_output(handle_id=1001, lines=50)
@@ -264,11 +271,13 @@ first line still available.
 ### Output in History
 ```
 ssh_cmd_history(
+    host="prod",    # omit for all open connections
     include_output=True,
     output_lines=5  # Lines per entry
 )
 ```
-Note: `ssh_cmd_history`'s output snippets are stdout only.
+Note: with `include_output=True` each entry has an `output` (stdout) and a separate
+`stderr` snippet.
 
 ---
 
@@ -279,6 +288,7 @@ For commands that may run for extended periods:
 ### Strategy 1: Increase Timeouts
 ```
 ssh_cmd_run(
+    host="prod",
     command="apt-get update",
     io_timeout=120.0,      # 2 minutes between outputs
     runtime_timeout=600.0,  # 10 minutes total
@@ -290,17 +300,18 @@ ssh_cmd_run(
 For very long operations, use background tasks instead:
 ```
 ssh_task_launch(
+    host="prod",
     command="long-running-script.sh",
     use_sudo=True
 )
 # Returns immediately with PID
-# Check status later with ssh_task_status(pid=...)
+# Check status later with ssh_task_status(host="prod", pid=...)
 ```
 
 ### Strategy 3: Check and Wait
 ```
 # Start command
-result = ssh_cmd_run(command="make", io_timeout=5.0)
+result = ssh_cmd_run(host="prod", command="make", io_timeout=5.0)
 
 if result['status'] == 'io_timeout':
     handle_id = result['handle_id']  # also returned as 'id' (same value)
@@ -328,6 +339,7 @@ verbose `docker pull`, a build with a constant progress bar) never triggers it, 
 
 ```
 result = ssh_cmd_run(
+    host="prod",
     command="docker pull large/image:latest",
     io_timeout=120.0,     # still catch genuine hangs/silence
     wait_timeout=20.0,    # but also check in every 20s even while it's chatty
@@ -367,7 +379,7 @@ ssh_cmd_kill(
 
 ## Long-Running Tools (archives, transfers, searches, ...)
 
-Every tool that works on the remote host follows the same rules as `ssh_cmd_run`:
+Every tool that works on a remote host follows the same rules as `ssh_cmd_run`:
 
 - **It never blocks the server.** Status tools (`ssh_cmd_check_status`, `ssh_cmd_history`,
   `ssh_task_status`, `ssh_conn_is_connected`, `ssh_host_list`) always answer immediately.
@@ -376,9 +388,12 @@ Every tool that works on the remote host follows the same rules as `ssh_cmd_run`
   keeps running; `ssh_cmd_check_status(handle_id=...)` returns `running`, then
   `completed` with `result` (the tool's normal response) or `failed` with `error`.
   Handed-off operations also appear in `ssh_cmd_history` with `origin: "operation"`.
-- **One operation at a time.** Starting another tool (or `ssh_cmd_run`) while one is still
-  running fails immediately with a `busy` error that names the running handle - poll it
-  instead of starting it again. Commands already handed off by `ssh_cmd_run` don't count.
+- **One operation at a time per host.** Starting another tool (or `ssh_cmd_run`) on a host
+  while one is still running there fails immediately with a `busy` error that names the
+  host and the running handle - poll it instead of starting it again. Commands already
+  handed off by `ssh_cmd_run` don't count. Other hosts are not affected: a long transfer
+  on one host does not block a command on another (up to 1.7 the limit was one operation
+  for the whole server).
 
 While an operation runs, `ssh_cmd_check_status` also returns `elapsed_seconds` and
 `progress`: the current `stage` (e.g. `archiving locally` → `uploading archive` →
@@ -391,17 +406,23 @@ Fast calls are unchanged: they return their normal result directly.
 
 ## Concurrency
 
-### Single Connection Behavior
-- Only one `ssh_cmd_run` can be *waiting* at a time per connection; a second one
-  returns `busy` immediately
+### Within One Connection
+- Only one `ssh_cmd_run` (or other operation) can be *waiting* at a time per
+  connection; a second one on the same host returns `busy` immediately
 - A command that was handed off (`io_timeout` / `wait_timeout`) keeps running in the
   background and does **not** block new commands - several can run at once
 - Status tools (`ssh_cmd_history`, `ssh_cmd_check_status`, `ssh_cmd_output`,
   `ssh_conn_is_connected`) answer immediately while a command runs
 
+### Across Connections
+Since 2.0.0 the server keeps several connections open at the same time (at most 8),
+and each has its own lock. Work on different hosts runs side by side: while one host
+is busy with a transfer or a waiting command, calls to the other hosts run normally.
+A lost connection affects only its host. See
+[Working with Several Hosts](35-multiple-hosts.md).
+
 ### Parallel Execution Options
-The server holds one connection at a time, so there is no "second connection" to
-run things side by side. Instead:
+To run several things at once on the **same** host:
 
 1. **Background tasks** - `ssh_task_launch` returns at once; any number can run
 2. **Handed-off commands** - a command past its `io_timeout`/`wait_timeout` keeps
@@ -412,6 +433,7 @@ run things side by side. Instead:
 ```
 # Execute as single command
 ssh_cmd_run(
+    host="prod",
     command="find /var/log -name '*.log' | xargs grep ERROR | head -20"
 )
 ```
@@ -423,6 +445,7 @@ ssh_cmd_run(
 ### Basic Sudo Usage
 ```
 ssh_cmd_run(
+    host="prod",
     command="cat /etc/shadow",
     use_sudo=True
 )
@@ -446,7 +469,7 @@ administrator.
 ### Verify Sudo Access
 ```
 # Check before running privileged commands
-ssh_conn_verify_sudo()
+ssh_conn_verify_sudo(host="prod")
 # Returns: {"available": true, "passwordless": false, "requires_password": true}
 ```
 
@@ -460,11 +483,13 @@ ssh_cmd_history(
     limit=10,
     reverse=True  # Most recent first
 )
+# all open connections, merged by start time; add host="prod" for one host
 ```
 
 ### Search History
 ```
 ssh_cmd_history(
+    host="prod",
     pattern="apt",  # Filter by command text
     include_output=True
 )
@@ -473,6 +498,7 @@ ssh_cmd_history(
 ### History Entry Structure
 ```json
 {
+    "host": "prod",
     "id": 1001,
     "handle_id": 1001,
     "command": "ls -la",
@@ -489,8 +515,10 @@ Note: there is no `status` field here - `exit_code` is `null` if the command has
 completed (e.g. it's still running or hit an `io_timeout`). `output` is only present
 when `ssh_cmd_history(include_output=True)` is used. `origin` is `user` for commands
 run with `ssh_cmd_run`/`ssh_task_launch`; commands that other tools ran internally
-have their own origin and can be left out with `include_internal=False`. Handle IDs
-count up from 1 for each connection (the examples here use 1001).
+have their own origin and can be left out with `include_internal=False`. `host` is the
+connection the command ran on. Handle IDs count up from 1 across all connections of a
+running server, so an ID names one command whatever its host (the examples here use
+1001).
 
 ---
 
@@ -508,3 +536,5 @@ count up from 1 for each connection (the examples here use 1001).
 6. **Verify sudo access** before running privileged commands
 7. **Keep secrets off command lines** - commands and their output stay in the
    session's history, where the agent can read them. `ssh_cmd_clear_history` removes them
+8. **Look at `ran_on`** in a result when several hosts are connected: it names the
+   host the call ran on
