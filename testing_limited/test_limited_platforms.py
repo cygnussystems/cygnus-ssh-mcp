@@ -52,7 +52,7 @@ async def test_use_sudo_without_sudo_answers_sudo_required(session):
 
 async def test_connect_detects_platform_and_capabilities(session):
     s = session
-    assert server.mcp.ssh_client.os_type == s.host.os_type
+    assert server.conns.all()[0].client.os_type == s.host.os_type
     caps = s.connect_result.get('capabilities', {})
     assert caps.get('sftp') is s.host.has_sftp, caps
     assert caps.get('sudo') is s.host.has_sudo, caps

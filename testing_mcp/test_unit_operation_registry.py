@@ -61,11 +61,13 @@ async def test_result_stays_collectable_after_a_direct_return(monkeypatch):
     async def ssh_fake_quick_tool(path: str) -> dict:
         return {'size_bytes': 42}
 
-    assert await ssh_fake_quick_tool(path='/data') == {'size_bytes': 42}
+    import host_default
+    host_default.use_connection(monkeypatch, object(), label='fake-host')
+    assert await ssh_fake_quick_tool(host='fake-host', path='/data') == {'size_bytes': 42, 'ran_on': 'fake-host'}
     op_id, op = next(iter(server._operations.items()))
     assert op.returned_directly is True
 
     async with Client(server.mcp) as client:
         status = json.loads((await client.call_tool(
             "ssh_cmd_check_status", {"handle_id": op_id, "wait_seconds": 0.1})).content[0].text)
-    assert status['status'] == 'completed' and status['result'] == {'size_bytes': 42}, status
+    assert status['status'] == 'completed' and status['result']['size_bytes'] == 42, status

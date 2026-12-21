@@ -5,11 +5,13 @@ created a Windows file's parent directories (cross-platform matrix, macOS runner
 import posixpath
 from types import SimpleNamespace
 
+import host_default
+
 from cygnus_ssh_mcp import server
 
 
 def _target(monkeypatch, os_type):
-    monkeypatch.setattr(server.mcp, 'ssh_client', SimpleNamespace(os_type=os_type), raising=False)
+    host_default.use_connection(monkeypatch, SimpleNamespace(os_type=os_type))
     monkeypatch.setattr(server.os, 'path', posixpath)  # as on a macOS/Linux client
 
 

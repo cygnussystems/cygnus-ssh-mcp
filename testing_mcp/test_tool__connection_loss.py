@@ -15,6 +15,7 @@ The sshd session process is found as the parent of a command's shell, and frozen
 from a separate, independent connection (conftest.paramiko_verify). Linux/macOS only.
 """
 import pytest
+import host_default
 import json
 import time
 import logging
@@ -64,7 +65,7 @@ async def test_frozen_connection_is_reported_dead(mcp_test_environment):
             assert await make_connection(client), "Failed to establish SSH connection"
             pid = await _session_sshd_pid(client)
             _signal(pid, "STOP")
-            assert mcp.ssh_client.is_connected(), "precondition: paramiko still thinks it's active"
+            assert host_default.the_client().is_connected(), "precondition: paramiko still thinks it's active"
 
             start = time.monotonic()
             assert await _is_connected(client) is False, "a frozen connection was reported as working"

@@ -27,6 +27,9 @@ from cygnus_ssh_mcp import server as _server
 from cygnus_ssh_mcp.host_manager import SshHostManager
 from cygnus_ssh_mcp.server import mcp
 
+import host_default  # test-only: fills in `host` for calls that name none
+host_default.install()
+
 # Give each test session its own throwaway host config, so tests never write test
 # hosts (and their passwords) into the user's real ~/.mcp_ssh_hosts.toml, and two
 # sessions (e.g. macOS and Windows at once) can't clobber each other's file.
@@ -94,6 +97,8 @@ else:  # Linux (default)
     SSH_TEST_PASSWORD = os.environ.get('LINUX_SSH_PASSWORD')
     TEST_WORKSPACE = f"/home/{SSH_TEST_USER}/mcp_test_workspace"
     PATH_SEP = '/'
+
+host_default.fallback_host = f"{SSH_TEST_USER}@{SSH_TEST_HOST}"
 
 # Validate required credentials are set
 if not SSH_TEST_HOST or not SSH_TEST_USER or not SSH_TEST_PASSWORD:
@@ -224,9 +229,9 @@ async def disconnect_ssh(client):
         logger = logging.getLogger("test_cleanup")
         logger.info("Disconnecting existing SSH connection")
         try:
-            if mcp.ssh_client:
-                mcp.ssh_client.close()
-                mcp.ssh_client = None
+            for connection in _server.conns.all():
+                _server.conns.remove(connection)
+                connection.client.close()
                 logger.info("SSH connection closed successfully")
         except Exception as e:
             logger.error(f"Error disconnecting SSH: {e}")
@@ -250,7 +255,7 @@ async def make_connection(client):
 
     host_key = f"{SSH_TEST_USER}@{SSH_TEST_HOST}"
     logging.info(f"Connecting to {TEST_PLATFORM} server: {host_key}")
-    connect_result = await client.call_tool("ssh_conn_connect", {"host_name": host_key})
+    connect_result = await client.call_tool("ssh_conn_connect", {"host": host_key})
     result_text = extract_result_text(connect_result)
     if not result_text:
         logging.error("Failed to get connection result")

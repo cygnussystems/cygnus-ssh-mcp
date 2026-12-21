@@ -886,7 +886,7 @@ async def ssh_conn_connect(
             problem = _keyfile_problem(keyfile)
             if problem:
                 raise SshError(f"Can't connect to {host_name}: {problem}. Correct it with "
-                               f"ssh_host_update(host_name='{host_name}', keyfile='<path>'). "
+                               f"ssh_host_update(host='{host_name}', keyfile='<path>'). "
                                f"Nothing was changed.")
             keyfile = os.path.expanduser(keyfile)
 
@@ -1133,7 +1133,7 @@ async def ssh_conn_add_host(
 
 @ssh_tool()
 async def ssh_host_update(
-    host_name: Annotated[str, Field(description="The 'user@hostname' key or alias of the host to update")],
+    host: Annotated[str, Field(description="The alias or 'user@hostname' key of the configured host to update")],
     password: Annotated[Optional[str], Field(description="New password. Omit to leave unchanged; pass an empty string to clear it (e.g. when switching to key-only auth)", json_schema_extra={"secret": True})] = None,
     port: Annotated[Optional[int], Field(description="New SSH port. Omit to leave unchanged", ge=1, le=65535)] = None,
     sudo_password: Annotated[Optional[str], Field(description="New sudo password. Omit to leave unchanged; pass an empty string to clear it", json_schema_extra={"secret": True})] = None,
@@ -1168,7 +1168,7 @@ async def ssh_host_update(
     allowed values ('accept-new', 'strict', 'off'; case-insensitive) or the expected
     'SHA256:...' form, and changes nothing.
 
-    `host_name` may be either the 'user@hostname' key or a configured alias - resolved
+    `host` may be either the 'user@hostname' key or a configured alias - resolved
     the same way as ssh_conn_connect.
 
     Warn the user that any new password/passphrase value passed here will be visible
@@ -1181,9 +1181,10 @@ async def ssh_host_update(
         `{'status': 'error', 'error': <message>}` - not a raised exception.
 
     Raises:
-        SshError: If `host_name` doesn't resolve to any configured host (tried as both
+        SshError: If `host` doesn't resolve to any configured host (tried as both
         key and alias).
     """
+    host_name = host
     resolved_key, existing = host_manager.resolve_host(host_name)
 
     try:
@@ -1483,7 +1484,7 @@ async def ssh_host_list() -> dict:
 
 @ssh_tool()
 async def ssh_host_remove(
-    host_name: Annotated[str, Field(description="The 'user@hostname' identifier of the host to remove")]
+    host: Annotated[str, Field(description="The 'user@hostname' key of the configured host to remove")]
 ) -> dict:
     """
     Remove a host configuration from the host configuration TOML file (see
@@ -1497,6 +1498,7 @@ async def ssh_host_remove(
     Returns:
         Dictionary with operation status
     """
+    host_name = host
     try:
         if host_manager.remove_host(host_name):
             return {

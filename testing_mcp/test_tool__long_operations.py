@@ -11,6 +11,7 @@ real archive instead. The stdio tests (real client timeout, separate server proc
 test_tool__long_operations_stdio.py.
 """
 import pytest
+import host_default
 import json
 import asyncio
 import logging
@@ -46,7 +47,7 @@ def _unwrap(result):
 
 def _slow_down(monkeypatch, method_name, delay=SLOW, fail=False):
     """Make mcp.ssh_client.<method_name> take `delay` seconds (and optionally fail)."""
-    original = getattr(mcp.ssh_client, method_name)
+    original = getattr(host_default.the_client(), method_name)
 
     def slow(*args, **kwargs):
         time.sleep(delay)
@@ -54,7 +55,7 @@ def _slow_down(monkeypatch, method_name, delay=SLOW, fail=False):
             raise SshError("simulated failure after a long operation")
         return original(*args, **kwargs)
 
-    monkeypatch.setattr(mcp.ssh_client, method_name, slow)
+    monkeypatch.setattr(host_default.the_client(), method_name, slow)
 
 
 async def _wait_for_operation(client, handle_id, timeout=120):
@@ -327,7 +328,7 @@ async def test_connect_as_long_operation(mcp_test_environment, monkeypatch):
         try:
             assert await make_connection(client), "Failed to establish SSH connection"
             monkeypatch.setattr(server, 'max_foreground_wait', CAP)
-            host_key = f"{mcp.ssh_client.user}@{mcp.ssh_client.host}"
+            host_key = f"{host_default.the_client().user}@{host_default.the_client().host}"
             await disconnect_ssh(client)
 
             original_cls = server.SshClient

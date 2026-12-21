@@ -14,6 +14,8 @@ from types import SimpleNamespace
 import pytest
 from fastmcp import Client
 
+import host_default
+
 from cygnus_ssh_mcp import server
 from cygnus_ssh_mcp.client import SshClient
 from cygnus_ssh_mcp.models import CommandFailed, CommandHandle, SudoRequired
@@ -55,7 +57,7 @@ class _FakeClient:
 
 
 async def _call(monkeypatch, fake, tool, params):
-    monkeypatch.setattr(server.mcp, 'ssh_client', fake, raising=False)
+    host_default.use_connection(monkeypatch, fake)
     async with Client(server.mcp) as client:
         result = await client.call_tool(tool, params)
     return json.loads(result.content[0].text)

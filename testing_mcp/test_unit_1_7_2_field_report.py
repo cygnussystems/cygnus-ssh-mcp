@@ -13,6 +13,8 @@ import json
 
 import pytest
 from fastmcp import Client
+
+import host_default
 from fastmcp.exceptions import ToolError
 
 from cygnus_ssh_mcp import line_endings, server
@@ -43,7 +45,7 @@ async def _error(tool, params):
 def hosts(monkeypatch, tmp_path):
     manager = SshHostManager(config_path=tmp_path / "hosts.toml")
     monkeypatch.setattr(server, 'host_manager', manager)
-    monkeypatch.setattr(server.mcp, 'ssh_client', None, raising=False)
+    host_default.use_connection(monkeypatch, None)
     return manager
 
 
@@ -79,19 +81,19 @@ class _OpenConnection:
 async def test_failed_connect_does_not_blame_the_previous_host(monkeypatch, hosts):
     hosts.add_host(user="claude", host="192.0.2.30", password="p", port=22, alias="HERMES")
     old = _OpenConnection()
-    monkeypatch.setattr(server.mcp, 'ssh_client', old, raising=False)
+    host_default.use_connection(monkeypatch, old, label='NUC')
 
     def refuse(**kwargs):
         raise SshError(CONNECT_TIMEOUT)
     monkeypatch.setattr(server, 'SshClient', refuse)
 
-    message = await _error("ssh_conn_connect", {"host_name": "HERMES"})
+    message = await _error("ssh_conn_connect", {"host": "HERMES"})
     assert "CONNECTION_LOST" not in message, message
-    assert "Reconnect with ssh_conn_connect(host_name='NUC')" not in message
+    assert "Reconnect with ssh_conn_connect(host='NUC')" not in message
     assert "HERMES" in message and "10060" in message
-    # ...and it says what happened to the connection that was open
-    assert "NUC" in message and "no connection is open now" in message
-    assert old.closed and server.mcp.ssh_client is None
+    # 2.0.0: the connection that was open is untouched, and the error says so
+    assert "Other open connections are not affected" in message and "NUC" in message
+    assert not old.closed and server.conns.labels() == ['NUC']
 
 
 @pytest.mark.asyncio
@@ -114,7 +116,7 @@ async def test_connect_never_echoes_a_keyfile_setting_that_is_not_a_file(monkeyp
     # Written to the hosts file by hand: a password in the keyfile field
     hosts.add_host(user="claude", host="192.0.2.40", port=22, keyfile=NOT_A_PATH, alias="CAPRARA")
     old = _OpenConnection()
-    monkeypatch.setattr(server.mcp, 'ssh_client', old, raising=False)
+    host_default.use_connection(monkeypatch, old, label='NUC')
 
     def must_not_be_reached(**kwargs):
         raise AssertionError("connect was attempted with a keyfile that is not a file")
@@ -124,7 +126,7 @@ async def test_connect_never_echoes_a_keyfile_setting_that_is_not_a_file(monkeyp
     assert NOT_A_PATH not in message, message
     assert "keyfile" in message and "ssh_host_update" in message
     # the open connection is untouched: nothing was attempted
-    assert not old.closed and server.mcp.ssh_client is old
+    assert not old.closed and server.conns.labels() == ['NUC']
 
 
 @pytest.mark.asyncio
@@ -219,7 +221,7 @@ async def test_guessed_names_work_through_the_server(hosts):
     assert "Host 'nope' not found" in message          # reached the tool as host_name
     async with Client(server.mcp) as client:
         schema = next(t for t in await client.list_tools() if t.name == "ssh_conn_connect").inputSchema
-    assert list(schema['properties']) == ['host_name']  # accepted, not advertised
+    assert list(schema['properties']) == ['host']       # accepted, not advertised
 
 
 # --- line endings ------------------------------------------------------------------------
@@ -246,7 +248,7 @@ def test_convert_file_both_ways(tmp_path):
 @pytest.fixture
 def connection(monkeypatch):
     conn = _OpenConnection()
-    monkeypatch.setattr(server.mcp, 'ssh_client', conn, raising=False)
+    host_default.use_connection(monkeypatch, conn)
     return conn
 
 

@@ -34,5 +34,5 @@ def test_ordinary_errors_are_not_connection_loss():
 def test_connection_lost_message_names_host_and_next_steps():
     message = server._connection_lost_message("linux-test", "[WinError 10054] reset")
     assert message.startswith("CONNECTION_LOST")
-    assert "ssh_conn_connect(host_name='linux-test')" in message
+    assert "ssh_conn_connect(host='linux-test')" in message
     assert "took effect before running it again" in message

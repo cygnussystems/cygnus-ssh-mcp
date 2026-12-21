@@ -66,7 +66,7 @@ WARN_PATTERNS = {
 
 def server_tool_names() -> set[str]:
     src = SERVER.read_text(encoding="utf-8")
-    return set(re.findall(r"@(?:mcp\.tool|ssh_tool)\([^)]*\)\s*\n(?:@\w+\s*\n)*async def (\w+)\(", src))
+    return set(re.findall(r"@(?:mcp\.tool|ssh_tool)\([^)]*\)\s*\n(?:@\w+(?:\([^)]*\))?\s*\n)*async def (\w+)\(", src))
 
 
 def parse_frontmatter(text: str) -> dict:

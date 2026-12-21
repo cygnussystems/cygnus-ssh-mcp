@@ -36,6 +36,10 @@ from fastmcp import Client  # noqa: E402
 from cygnus_ssh_mcp import server as _server  # noqa: E402
 from cygnus_ssh_mcp.host_manager import SshHostManager  # noqa: E402
 
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'testing_mcp')))
+import host_default  # noqa: E402  (test-only: fills in `host` for calls that name none)
+host_default.install()
+
 # Throwaway host config, never the user's real ~/.mcp_ssh_hosts.toml
 _LIMITED_CONFIG_DIR = Path(tempfile.mkdtemp(prefix="mcp_ssh_limited_hosts_"))
 _server.host_manager = _server._default_host_manager = SshHostManager(
@@ -112,7 +116,7 @@ async def session(limited_host):
     async with Client(_server.mcp) as client:
         await client.call_tool("ssh_conn_add_host", creds)
         connect_result = _json(await client.call_tool(
-            "ssh_conn_connect", {"host_name": f"{creds['user']}@{creds['host']}"}))
+            "ssh_conn_connect", {"host": f"{creds['user']}@{creds['host']}"}))
         assert connect_result.get('status') == 'success', connect_result
         base = "/tmp"
         if limited_host.production:

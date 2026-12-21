@@ -43,6 +43,8 @@ _GROUPS = [
 _PER_TOOL = {
     'ssh_conn_add_host': {'hostname': 'host', 'host_name': 'host', 'server': 'host',
                           'host_alias': 'alias'},
+    # `alias` is a setting here (the new alias), so the group can't decide
+    'ssh_host_update': {'host_name': 'host', 'hostname': 'host', 'server': 'host'},
 }
 
 # Extras that carry no instruction: dropped, not rejected.

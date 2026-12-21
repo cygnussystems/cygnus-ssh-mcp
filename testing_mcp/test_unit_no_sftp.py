@@ -4,6 +4,7 @@ ssh_file_stat answered exists: false for a file that existed. Offline - no SSH h
 """
 import json
 import pytest
+import host_default
 import paramiko
 from types import SimpleNamespace
 
@@ -49,7 +50,7 @@ class _StatFailsClient:
 
 @pytest.mark.asyncio
 async def test_file_stat_never_reports_missing_when_the_check_failed(monkeypatch):
-    monkeypatch.setattr(server.mcp, 'ssh_client', _StatFailsClient(), raising=False)
+    host_default.use_connection(monkeypatch, _StatFailsClient())
     async with Client(server.mcp) as client:
         result = await client.call_tool("ssh_file_stat", {"path": "/etc/config/network"})
     data = json.loads(result.content[0].text)
