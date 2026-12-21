@@ -38,6 +38,12 @@ from pathlib import Path
 from cygnus_ssh_mcp import server as _server
 from cygnus_ssh_mcp.host_manager import SshHostManager
 from cygnus_ssh_mcp.server import mcp
+
+# 2.0.0: every remote tool needs `host`. This script works on one runner at a time, so
+# the test suites' helper fills it in with the one open connection.
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'testing_mcp'))
+import host_default  # noqa: E402
+host_default.install()
 from fastmcp import Client
 
 # Own throwaway host config, like the test suites - never write the runner hosts (and
@@ -219,10 +225,7 @@ async def run_to_completion(client, command: str, runtime_timeout: float,
 async def ensure_disconnected(client):
     """Ensure SSH is disconnected."""
     try:
-        result = await client.call_tool("ssh_conn_is_connected", {})
-        is_connected = json.loads(extract_result_text(result))
-        if is_connected:
-            await client.call_tool("ssh_host_disconnect", {})
+        await client.call_tool("ssh_host_disconnect", {})   # no host: closes all
     except Exception:
         pass
 
@@ -244,7 +247,7 @@ async def connect_to_runner(client, runner_name: str) -> bool:
 
     # Connect
     host_key = f"{runner['user']}@{runner['host']}"
-    result = await client.call_tool("ssh_conn_connect", {"host_name": host_key})
+    result = await client.call_tool("ssh_conn_connect", {"host": host_key})
     result_json = json.loads(extract_result_text(result))
 
     return result_json.get('status') == 'success'
