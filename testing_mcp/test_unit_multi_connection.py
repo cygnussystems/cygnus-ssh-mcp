@@ -1,0 +1,343 @@
+"""2.0.0: several connections open at once, and a required `host` on every remote tool.
+
+The rule under test: a call acts on the host it names and on no other - never on
+"whichever connection happens to be open". Driven with fake SSH clients; no host needed.
+"""
+import asyncio
+import json
+import threading
+import time
+from datetime import datetime, timezone
+
+import pytest
+from fastmcp import Client
+from fastmcp.exceptions import ToolError
+
+import host_default
+from cygnus_ssh_mcp import connections, server
+from cygnus_ssh_mcp.host_manager import SshHostManager
+from cygnus_ssh_mcp.models import CommandHandle
+from cygnus_ssh_mcp.ops.history import CommandHistoryManager
+
+# Tools that take no `host`: they act on the hosts file, on a handle, or on the server.
+NO_HOST = {'list_tools', 'ssh_host_list', 'ssh_host_use_config',
+           'ssh_cmd_check_status', 'ssh_cmd_output', 'ssh_cmd_kill'}
+# Tools where `host` is optional: omitted means all open connections.
+OPTIONAL_HOST = {'ssh_conn_status', 'ssh_host_disconnect', 'ssh_cmd_history', 'ssh_cmd_clear_history'}
+
+
+class FakeHost:
+    """An SSH client that records what was run on it."""
+    os_type = 'linux'
+    sudo_password = None
+
+    def __init__(self, name, delay=0, fail_with=None):
+        self.name = name
+        self.user = 'claude'
+        self.host = f'{name}.example'
+        self.delay = delay
+        self.fail_with = fail_with
+        self.alive = True
+        self.closed = False
+        self.commands = []
+        self.history_manager = CommandHistoryManager(id_source=connections.next_command_id)
+
+    def run(self, command, *args, **kwargs):
+        self.commands.append(command)
+        time.sleep(self.delay)
+        if self.fail_with is not None:
+            self.alive = False
+            raise self.fail_with
+        handle = self.history_manager.add_command(command, pid=100)
+        handle.add_output(f"ran on {self.name}\n")
+        handle.exit_code = 0
+        handle.running = False
+        handle.end_ts = datetime.now(timezone.utc)
+        return handle
+
+    def history(self):
+        return self.history_manager.get_history()
+
+    def output(self, handle_id, **kwargs):
+        return self.history_manager.get_handle(handle_id).get_full_output()
+
+    def probe_alive(self):
+        return self.alive
+
+    def get_connection_status(self, **kwargs):
+        return {'cwd': '/home/claude', 'user': self.user, 'host': self.host, 'os_type': 'linux'}
+
+    def close(self):
+        self.closed = True
+        self.alive = False
+
+
+@pytest.fixture
+def two_hosts(monkeypatch, tmp_path):
+    """NUC and LENOVO open; nothing else configured."""
+    monkeypatch.setattr(server, 'host_manager', SshHostManager(config_path=tmp_path / "hosts.toml"))
+    host_default.use_connection(monkeypatch, None)        # start from no connections
+    server.conns.leave(server.conns.enter(None))
+    nuc, lenovo = FakeHost('nuc'), FakeHost('lenovo')
+    server.conns.add('claude@nuc.example', nuc, alias='NUC')
+    server.conns.add('claude@lenovo.example', lenovo, alias='LENOVO')
+    return nuc, lenovo
+
+
+async def call(tool, params):
+    """Exactly as given: no `host` is filled in for these tests."""
+    async with Client(server.mcp) as client:
+        result = await host_default.call_without_default(client, tool, params)
+    return json.loads(result.content[0].text)
+
+
+async def error(tool, params):
+    with pytest.raises(ToolError) as info:
+        await call(tool, params)
+    return str(info.value)
+
+
+# --- which tools take a host -------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_every_remote_tool_requires_host():
+    async with Client(server.mcp) as client:
+        tools = await client.list_tools()
+    required = {t.name for t in tools if 'host' in t.inputSchema.get('required', [])}
+    optional = {t.name for t in tools if 'host' in t.inputSchema['properties']} - required
+    without = {t.name for t in tools} - required - optional
+    assert without == NO_HOST, sorted(without ^ NO_HOST)
+    assert optional == OPTIONAL_HOST, sorted(optional ^ OPTIONAL_HOST)
+    assert len(required) == len(tools) - len(NO_HOST) - len(OPTIONAL_HOST)
+    for name in ('ssh_cmd_run', 'ssh_file_write', 'ssh_dir_delete', 'ssh_task_kill', 'ssh_file_transfer'):
+        assert name in required
+
+
+# --- a call acts on the host it names ----------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_a_call_lands_on_the_named_host_only(two_hosts):
+    nuc, lenovo = two_hosts
+    a = await call("ssh_cmd_run", {"host": "NUC", "command": "echo a"})
+    b = await call("ssh_cmd_run", {"host": "LENOVO", "command": "echo b"})
+    assert (nuc.commands, lenovo.commands) == (["echo a"], ["echo b"])
+    assert a['output'] == "ran on nuc\n" and a['ran_on'] == 'NUC'
+    assert b['output'] == "ran on lenovo\n" and b['ran_on'] == 'LENOVO'
+
+
+@pytest.mark.asyncio
+async def test_alias_and_key_name_the_same_connection(two_hosts):
+    nuc, _ = two_hosts
+    await call("ssh_cmd_run", {"host": "NUC", "command": "one"})
+    await call("ssh_cmd_run", {"host": "claude@nuc.example", "command": "two"})
+    await call("ssh_cmd_run", {"host": "nuc", "command": "three"})   # case, when unambiguous
+    assert nuc.commands == ["one", "two", "three"]
+
+
+@pytest.mark.asyncio
+async def test_a_call_without_host_runs_nowhere(two_hosts):
+    nuc, lenovo = two_hosts
+    message = await error("ssh_cmd_run", {"command": "rm -rf /tmp/x"})
+    assert "needs 'host'" in message and "host (required)" in message
+    assert nuc.commands == [] and lenovo.commands == []
+
+
+@pytest.mark.asyncio
+async def test_an_unknown_or_unconnected_host_runs_nowhere(two_hosts, monkeypatch):
+    nuc, lenovo = two_hosts
+    message = await error("ssh_cmd_run", {"host": "HERMES", "command": "id"})
+    assert "Unknown host 'HERMES'" in message and "NUC, LENOVO" in message
+    server.host_manager.add_host(user="claude", host="hermes.example", password="p", port=22, alias="HERMES")
+    message = await error("ssh_cmd_run", {"host": "HERMES", "command": "id"})
+    assert "Not connected to HERMES" in message and "ssh_conn_connect(host='HERMES')" in message
+    assert "nothing was run" in message
+    assert nuc.commands == [] and lenovo.commands == []
+
+
+def test_there_is_no_current_connection_between_calls(two_hosts):
+    assert server.conns.client is None and server.conns.current is None
+
+
+@pytest.mark.asyncio
+async def test_a_call_does_not_inherit_another_calls_host(two_hosts):
+    """Two calls at once: each sees only its own connection as current."""
+    seen = {}
+
+    def run_factory(host):
+        original = host.run
+
+        def run(command, *a, **k):
+            time.sleep(0.15)
+            seen[command] = server.conns.current.label
+            return original(command, *a, **k)
+        return run
+    nuc, lenovo = two_hosts
+    nuc.run, lenovo.run = run_factory(nuc), run_factory(lenovo)
+    async with Client(server.mcp) as client:
+        await asyncio.gather(*[
+            host_default.call_without_default(client, "ssh_cmd_run", {"host": h, "command": f"{h}-{i}"})
+            for i in range(2) for h in ("NUC", "LENOVO") if not (i == 1)])
+    assert seen == {"NUC-0": "NUC", "LENOVO-0": "LENOVO"}
+
+
+# --- one operation at a time PER HOST ----------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_a_busy_host_does_not_block_another_host(two_hosts):
+    nuc, lenovo = two_hosts
+    nuc.delay = 0.6
+    async with Client(server.mcp) as client:
+        slow = asyncio.create_task(host_default.call_without_default(
+            client, "ssh_cmd_run", {"host": "NUC", "command": "slow"}))
+        await asyncio.sleep(0.2)
+        started = time.time()
+        other = json.loads((await host_default.call_without_default(
+            client, "ssh_cmd_run", {"host": "LENOVO", "command": "quick"})).content[0].text)
+        same = json.loads((await host_default.call_without_default(
+            client, "ssh_cmd_run", {"host": "NUC", "command": "second"})).content[0].text)
+        assert time.time() - started < 0.35, "the other host waited for the busy one"
+        assert other['status'] == 'success' and other['ran_on'] == 'LENOVO'
+        assert same['status'] == 'busy' and "on NUC" in same['error'] and "other hosts" in same['error']
+        assert json.loads((await slow).content[0].text)['status'] == 'success'
+    assert nuc.commands == ["slow"] and lenovo.commands == ["quick"]
+
+
+# --- losing one connection ---------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_a_lost_connection_leaves_the_others_open(two_hosts):
+    nuc, lenovo = two_hosts
+    nuc.fail_with = ConnectionResetError("[WinError 10054] reset")
+    lost = await call("ssh_cmd_run", {"host": "NUC", "command": "x"})
+    text = json.dumps(lost)
+    assert "CONNECTION_LOST" in text and "ssh_conn_connect(host='NUC')" in text
+    assert nuc.closed and server.conns.labels() == ['LENOVO']
+    ok = await call("ssh_cmd_run", {"host": "LENOVO", "command": "still here"})
+    assert ok['status'] == 'success'
+    assert not lenovo.closed
+
+
+# --- handles and history -----------------------------------------------------------------
+
+def test_command_ids_are_unique_across_connections():
+    a = CommandHistoryManager(id_source=connections.next_command_id)
+    b = CommandHistoryManager(id_source=connections.next_command_id)
+    ids = [m.add_command("x").id for m in (a, b, a, b)]
+    assert len(set(ids)) == 4 and ids == sorted(ids)
+    # without a shared source a manager still counts on its own (the client's unit tests)
+    assert CommandHistoryManager().add_command("x").id == 1
+
+
+@pytest.mark.asyncio
+async def test_a_handle_finds_its_host_without_being_told(two_hosts):
+    a = await call("ssh_cmd_run", {"host": "NUC", "command": "on nuc"})
+    b = await call("ssh_cmd_run", {"host": "LENOVO", "command": "on lenovo"})
+    assert a['handle_id'] != b['handle_id']
+    for response, label in ((a, 'NUC'), (b, 'LENOVO')):
+        status = await call("ssh_cmd_check_status", {"handle_id": response["handle_id"], "wait_seconds": 0.1})
+        assert status['ran_on'] == label, status
+
+
+@pytest.mark.asyncio
+async def test_history_is_per_host_or_merged(two_hosts):
+    await call("ssh_cmd_run", {"host": "NUC", "command": "first"})
+    await call("ssh_cmd_run", {"host": "LENOVO", "command": "second"})
+    await call("ssh_cmd_run", {"host": "NUC", "command": "third"})
+    merged = await call_list("ssh_cmd_history", {})
+    assert [(e['host'], e['command']) for e in merged] == [('NUC', 'first'), ('LENOVO', 'second'), ('NUC', 'third')]
+    only = await call_list("ssh_cmd_history", {"host": "LENOVO"})
+    assert [(e['host'], e['command']) for e in only] == [('LENOVO', 'second')]
+    cleared = await call("ssh_cmd_clear_history", {"host": "NUC"})
+    assert cleared['cleared_entries'] == 2
+    assert [e['command'] for e in await call_list("ssh_cmd_history", {})] == ['second']
+
+
+async def call_list(tool, params):
+    async with Client(server.mcp) as client:
+        result = await host_default.call_without_default(client, tool, params)
+    data = result.data if getattr(result, 'data', None) is not None else json.loads(result.content[0].text)
+    return data if isinstance(data, list) else data.get('result', data)
+
+
+# --- status, disconnect, the cap ---------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_status_lists_the_open_connections(two_hosts):
+    status = await call("ssh_conn_status", {})
+    assert status['count'] == 2
+    assert [(c['host'], c['key'], c['busy']) for c in status['connections']] == [
+        ('NUC', 'claude@nuc.example', None), ('LENOVO', 'claude@lenovo.example', None)]
+    one = await call("ssh_conn_status", {"host": "LENOVO"})
+    assert one['connected'] is True and one['ran_on'] == 'LENOVO'
+
+
+@pytest.mark.asyncio
+async def test_disconnect_one_then_all(two_hosts):
+    nuc, lenovo = two_hosts
+    one = await call("ssh_host_disconnect", {"host": "NUC"})
+    assert one['disconnected_from'] == ['NUC'] and one['still_open'] == ['LENOVO']
+    assert nuc.closed and not lenovo.closed
+    again = await call("ssh_host_disconnect", {"host": "NUC"})
+    assert again['status'] == 'error' or again['was_connected'] is False
+    rest = await call("ssh_host_disconnect", {})
+    assert rest['disconnected_from'] == ['LENOVO'] and rest['still_open'] == []
+    assert lenovo.closed and len(server.conns) == 0
+    assert (await call("ssh_host_disconnect", {}))['was_connected'] is False
+
+
+@pytest.mark.asyncio
+async def test_is_connected_is_per_host(two_hosts):
+    nuc, _ = two_hosts
+    async with Client(server.mcp) as client:
+        async def connected(host):
+            return (await host_default.call_without_default(client, "ssh_conn_is_connected", {"host": host})).data
+        assert await connected("NUC") is True and await connected("HERMES") is False
+        nuc.alive = False
+        assert await connected("NUC") is False        # found dead: dropped
+        assert await connected("LENOVO") is True
+    assert server.conns.labels() == ['LENOVO']
+
+
+@pytest.mark.asyncio
+async def test_connect_keeps_other_connections_and_reports_what_to_pass(two_hosts, monkeypatch):
+    server.host_manager.add_host(user="claude", host="hermes.example", password="p", port=22, alias="HERMES")
+    hermes = FakeHost('hermes')
+    hermes.full_status = lambda **k: {}
+    hermes.update_connection_status = lambda **k: None
+    hermes.capabilities = {}
+    made = []
+
+    def make(**kwargs):
+        made.append(kwargs)
+        return hermes
+    monkeypatch.setattr(server, 'SshClient', make)
+    result = await call("ssh_conn_connect", {"host": "HERMES"})
+    assert result['status'] == 'success' and result['use_as_host'] == 'HERMES'
+    assert result['already_connected'] is False
+    assert result['open_connections'] == ['NUC', 'LENOVO', 'HERMES']
+    assert made[0]['command_id_source'] is connections.next_command_id
+    # connecting again does not reconnect
+    again = await call("ssh_conn_connect", {"host": "claude@hermes.example"})
+    assert again['already_connected'] is True and len(made) == 1
+    # host_name, the 1.x name, is still understood
+    assert (await call("ssh_conn_connect", {"host_name": "HERMES"}))['already_connected'] is True
+
+
+@pytest.mark.asyncio
+async def test_the_connection_cap(two_hosts, monkeypatch):
+    for i in range(server.conns.MAX_OPEN - 2):
+        server.conns.add(f'u@h{i}', FakeHost(f'h{i}'), alias=f'H{i}')
+    server.host_manager.add_host(user="claude", host="hermes.example", password="p", port=22, alias="HERMES")
+    monkeypatch.setattr(server, 'SshClient', lambda **k: pytest.fail("connected past the cap"))
+    message = await error("ssh_conn_connect", {"host": "HERMES"})
+    assert "is the limit" in message and "ssh_host_disconnect" in message
+
+
+def test_worker_threads_start_without_a_current_connection(two_hosts):
+    """A new thread must not see a connection it was not given."""
+    server.conns.enter(server.conns.find('NUC'))
+    seen = []
+    thread = threading.Thread(target=server._fresh_context(lambda: seen.append(server.conns.current)))
+    thread.start()
+    thread.join()
+    assert seen == [None]
