@@ -693,35 +693,20 @@ async def test_ssh_cmd_clear_history_then_new_commands(mcp_test_environment):
 
 @pytest.mark.asyncio
 async def test_ssh_cmd_clear_history_no_connection():
-    """Test that clear history fails gracefully without a connection."""
+    """2.0.0: without `host` the tool covers all open connections. With none open it
+    clears nothing and succeeds; naming a host that is not connected is an error."""
     print_test_header("Testing 'ssh_cmd_clear_history' without connection")
-    logger.info("Starting SSH clear history no connection test")
+    import host_default
 
     async with Client(mcp) as client:
-        try:
-            # Attempt to clear history without connecting first
-            # This should raise an error
-            try:
-                clear_result = await client.call_tool("ssh_cmd_clear_history", {})
-                result_text = extract_result_text(clear_result)
+        result = await host_default.call_without_default(client, "ssh_cmd_clear_history", {})
+        cleared = json.loads(extract_result_text(result))
+        assert cleared['status'] == 'success', cleared
 
-                # If we got here, check if it returned an error in the response
-                if "error" in result_text.lower() or "no active" in result_text.lower():
-                    logger.info("Clear history correctly returned error without connection")
-                else:
-                    pytest.fail("Clear history should fail without an active connection")
-
-            except Exception as e:
-                # Expected - should raise an error
-                logger.info(f"Clear history correctly raised exception without connection: {e}")
-                assert "connection" in str(e).lower() or "ssh" in str(e).lower(), \
-                    f"Error should mention connection issue, got: {e}"
-
-            logger.info("SSH clear history no connection test completed successfully")
-
-        except Exception as e:
-            logger.error(f"Error in SSH clear history no connection test: {e}", exc_info=True)
-            raise
+        with pytest.raises(Exception) as info:
+            await host_default.call_without_default(
+                client, "ssh_cmd_clear_history", {"host": "nobody@nowhere.invalid"})
+        assert "nowhere.invalid" in str(info.value)
 
     print_test_footer()
 
