@@ -22,10 +22,10 @@ channel and a new remote process**. Nothing a previous call did to the shell
 survives:
 
 ```text
-ssh_cmd_run("cd /var/log")        # runs, exits
-ssh_cmd_run("ls")                 # lists the LOGIN directory, not /var/log
-ssh_cmd_run("cd /var/log && ls")  # correct
-ssh_cmd_run("ls", cwd="/var/log") # correct (Linux/macOS)
+ssh_cmd_run(host, "cd /var/log")        # runs, exits
+ssh_cmd_run(host, "ls")                 # lists the LOGIN directory, not /var/log
+ssh_cmd_run(host, "cd /var/log && ls")  # correct
+ssh_cmd_run(host, "ls", cwd="/var/log") # correct (Linux/macOS)
 ```
 
 Same for `export FOO=1`, `source venv/bin/activate`, aliases. Put setup and the
@@ -61,7 +61,7 @@ When status is `io_timeout` or `wait_timeout`, the response has
 output and the real exit code.
 
 ```text
-r = ssh_cmd_run("apt-get update", use_sudo=True, wait_timeout=30)
+r = ssh_cmd_run(host, "apt-get update", use_sudo=True, wait_timeout=30)
 # r.status == "wait_timeout", r.id == 17
 loop:
   s = ssh_cmd_check_status(handle_id=17, wait_seconds=15)
@@ -78,7 +78,7 @@ Status values from `ssh_cmd_check_status`:
 | `completed` | Finished; `exit_code` is real | Done - check exit code and output |
 | `killed` | Confirmed terminated (runtime_timeout or kill) | Done - no exit code |
 | `completed_exit_code_unknown` | Gone, exit code never captured | Done - read output to judge |
-| `not_found` | No such handle - usually you reconnected | Handles don't survive reconnects; check the effect directly |
+| `not_found` | No open connection has this handle - usually its host was reconnected or disconnected | Handles don't survive that; check the effect directly |
 
 If `handle_id` isn't a command handle, `ssh_cmd_check_status` falls back to
 treating it as a task PID and returns a different vocabulary
@@ -106,7 +106,7 @@ work best.
 - `ssh_cmd_kill(handle_id, signal=15, force=True, wait_seconds=...)` - kill a
   command started by `ssh_cmd_run`, including one that was handed off. Sends
   the signal, then SIGKILL if it doesn't exit (`force`).
-- `ssh_task_kill(pid, signal=15, use_sudo=..., force=True)` - kill any real
+- `ssh_task_kill(host, pid, signal=15, use_sudo=..., force=True)` - kill any real
   remote PID (from `ssh_task_launch`, or the `pid` field of `ssh_cmd_run`).
   Use `use_sudo=True` for processes started with sudo; on Linux/macOS it kills
   the whole process group so sudo's child doesn't survive.
@@ -120,19 +120,20 @@ reconnect.
 
 - Default logs: `/tmp/task-<pid>.log` (stdout+stderr together) on Linux/macOS;
   `C:\Windows\Temp\task-<pid>.log` and `task-<pid>_err.log` on Windows.
-- `ssh_task_status(pid)` is a live check every call: `running`, `exited`,
+- `ssh_task_status(host, pid)` is a live check every call: `running`, `exited`,
   `invalid`. It does **not** report the exit code. If you need it, make the
   command record it: `sh -c 'make -j4; echo "EXIT:$?"'` and look for `EXIT:` in
   the log.
-- Read progress with `ssh_file_read(stdout_log)`; for a quick tail use
-  `ssh_cmd_run("tail -n 30 /tmp/task-1234.log")`.
+- Read progress with `ssh_file_read(host, stdout_log)`; for a quick tail use
+  `ssh_cmd_run(host, "tail -n 30 /tmp/task-1234.log")`.
 - On Linux/macOS a returned PID always means the task really started - if the
   log can't be created or sudo fails, the launch errors instead.
 
 ## Concurrency
 
-- Only one tool call waits in the foreground at a time. A second one returns
-  `busy` and names what is running. Poll or wait for that first.
+- One tool call per host waits in the foreground at a time. A second one on the
+  same host returns `busy` and names what is running. Poll or wait for that
+  first, or work on another host meanwhile.
 - Commands that were handed off (`io_timeout`/`wait_timeout`) keep running in
   the background and do **not** block new `ssh_cmd_run` calls, so several
   remote commands can run at once that way.
@@ -142,14 +143,14 @@ reconnect.
 
 **Install packages (Debian/Ubuntu):**
 ```text
-ssh_task_launch("DEBIAN_FRONTEND=noninteractive apt-get install -y nginx; echo EXIT:$?", use_sudo=True)
--> poll ssh_task_status(pid) every ~20 s; read the log; confirm EXIT:0
+ssh_task_launch(host, "DEBIAN_FRONTEND=noninteractive apt-get install -y nginx; echo EXIT:$?", use_sudo=True)
+-> poll ssh_task_status(host, pid) every ~20 s; read the log; confirm EXIT:0
 ```
 
 **Watch a service restart:**
 ```text
-ssh_cmd_run("systemctl restart nginx && systemctl is-active nginx", use_sudo=True)
-ssh_cmd_run("journalctl -u nginx -n 50 --no-pager", use_sudo=True)
+ssh_cmd_run(host, "systemctl restart nginx && systemctl is-active nginx", use_sudo=True)
+ssh_cmd_run(host, "journalctl -u nginx -n 50 --no-pager", use_sudo=True)
 ```
 
 **Avoid interactive prompts** - there is no TTY and no way to answer a prompt.

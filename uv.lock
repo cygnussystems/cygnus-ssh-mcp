@@ -561,7 +561,7 @@ wheels = [
 
 [[package]]
 name = "cygnus-ssh-mcp"
-version = "1.7.2"
+version = "2.0.0"
 source = { editable = "." }
 dependencies = [
     { name = "fastmcp" },

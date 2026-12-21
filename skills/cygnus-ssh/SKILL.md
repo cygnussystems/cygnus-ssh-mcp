@@ -12,8 +12,10 @@ skill is the working knowledge that the individual tool descriptions don't
 spell out: which tool to reach for, how the timeouts really behave, and what
 differs between platforms.
 
-This skill needs the cygnus-ssh-mcp server (a Python package of that name on
-PyPI). If its tools are not available, the server isn't installed or isn't
+This skill is for cygnus-ssh-mcp **2.0 or later** (a Python package of that
+name on PyPI). You can tell from the tools: in 2.0 `ssh_cmd_run` has a required
+`host` parameter. On an older server (no `host` parameter) there is one
+connection at a time and `ssh_conn_connect` switches it; leave `host` out there. If its tools are not available, the server isn't installed or isn't
 connected: tell the user, so they can install it and add it to their MCP client
 config. Don't install it yourself, and don't fall back to running `ssh` from a
 local shell unless the user asks for that.
@@ -25,10 +27,13 @@ local shell unless the user asks for that.
    `ssh_file_read`. It holds every host's passwords in plaintext. Use
    `ssh_host_list`, `ssh_conn_add_host`, `ssh_host_update`, `ssh_host_remove`,
    `ssh_host_use_config`; none of them ever return stored credentials.
-2. **One active connection at a time.** `ssh_conn_connect` switches the whole
-   session to that host; every other tool acts on it. Before acting on a
-   different host, connect to it - and say which host you are on when it
-   matters.
+2. **Connect first, then name the host on every call.** Several connections
+   can be open at once and there is no "current" host: every tool that acts on
+   a machine takes a required `host` (the alias or `user@host` you connected
+   with). `ssh_conn_connect(host)` opens a connection and leaves the others
+   open; nothing connects on its own. Before a change, look at the `host` you
+   are about to pass - it is the only thing that decides where the command
+   runs. Every result says where it ran in `ran_on`.
 3. **Each `ssh_cmd_run` is a fresh process.** `cd`, `export`, and shell
    variables do not carry over to the next call. Use absolute paths, chain with
    `&&`, or pass `cwd=` (Linux/macOS only; fails closed if the directory is
@@ -52,13 +57,22 @@ local shell unless the user asks for that.
 ## Starting a session
 
 1. `ssh_host_list` - see configured hosts (alias, description, `config_path`).
-2. `ssh_conn_connect(host_name=<alias or user@host>)` - the response tells you
-   `os_type` (`linux`, `macos`, `windows`, or `flex` for BSD/other POSIX), the
+2. `ssh_conn_connect(host=<alias or user@host>)`, once per host you need -
+   the response has `use_as_host` (pass exactly that as `host` from now on)
+   and tells you `os_type` (`linux`, `macos`, `windows`, or `flex` for BSD/other POSIX), the
    OS version, and for linux/flex the `capabilities` and
    `capability_warnings`. **Read the warnings** - they tell you up front if the
    host lacks SFTP, bash, sudo, or GNU tools, and which tools will refuse.
-3. If you will need root: `ssh_conn_verify_sudo` before the first
+3. If you will need root: `ssh_conn_verify_sudo(host)` before the first
    `use_sudo=True`.
+
+Working on several hosts: connect each one once and keep them open; don't
+disconnect and reconnect to switch. `ssh_conn_status()` (no host) lists what is
+open - use it when you are unsure, e.g. after your context was compacted. A
+call without `host`, to a host that isn't connected, or to an unknown name
+fails and runs nothing; the error lists the open connections. Connecting to a
+host that is already connected is harmless (`already_connected: true`). At
+most 8 connections are open at a time.
 
 **Host keys.** The server checks each host's SSH key (1.7.0+). The first connect
 to a host records its key; if a later connect is refused because the key
@@ -75,9 +89,10 @@ file; a **pin mismatch** only by updating or clearing the pin
 user's client may ask them to confirm commands, deletions and overwrites. A
 declined call is the user's decision: don't retry it another way.
 
-Also useful: `ssh_conn_host_info` (CPU, memory, disk, network in one call),
-`ssh_cmd_history(include_internal=False)` to review what you ran on this
-connection, `ssh_host_disconnect` when finished.
+Also useful: `ssh_conn_host_info(host)` (CPU, memory, disk, network in one
+call), `ssh_cmd_history(include_internal=False)` to review what you ran (all
+hosts, or one with `host=`), `ssh_host_disconnect(host)` when finished with a
+host - without `host` it closes **all** connections.
 
 Adding a host: check `ssh_host_list` first (it may already exist). If you must
 call `ssh_conn_add_host`, warn the user the credentials pass through the
@@ -90,7 +105,7 @@ that. To change one field later, use `ssh_host_update`, not remove + add.
 |---|---|
 | Quick command, expected to finish in under ~a minute (`df -h`, `systemctl status x`, `git pull`) | `ssh_cmd_run` |
 | Long or quiet work: package installs, `docker pull`, builds, backups, big downloads, anything that might take minutes | `ssh_task_launch` |
-| Must survive a disconnect / reconnect | `ssh_task_launch` (cmd handles die with the connection) |
+| Must survive a disconnect / reconnect | `ssh_task_launch` (cmd handles die with their connection) |
 | Long but you want to watch it and maybe stop it | `ssh_cmd_run` with `wait_timeout`, then poll |
 
 **`ssh_cmd_run` essentials** (full detail: [references/command-execution.md](references/command-execution.md)):
@@ -104,7 +119,8 @@ that. To change one field later, use `ssh_host_update`, not remove + add.
   until `completed`, `killed`, or `completed_exit_code_unknown`. Read output
   with `ssh_cmd_output(handle_id=...)`. Stop it with `ssh_cmd_kill`.
 - The response carries the handle as `handle_id` (and as `id`, same value); pass
-  it to the follow-up tools as `handle_id`.
+  it to the follow-up tools as `handle_id`. Those three tools take no `host`:
+  a handle is unique across all connections and finds its own.
 - `output` (stdout) and `stderr` are separate. Check `stderr` even on `success`.
   On `command_failed`, server versions up to 1.7.0 name stdout `stdout` instead
   of `output`; later versions return both.
@@ -114,12 +130,12 @@ that. To change one field later, use `ssh_host_update`, not remove + add.
   net, never as a way to "wait less".
 
 **`ssh_task_launch` essentials:** returns a PID and log paths immediately.
-Check liveness with `ssh_task_status(pid)`, read progress with
-`ssh_file_read(stdout_log)` (or `tail` via `ssh_cmd_run` on no-SFTP hosts),
-stop with `ssh_task_kill(pid)`. It reports liveness only, not the exit code -
+Check liveness with `ssh_task_status(host, pid)`, read progress with
+`ssh_file_read(host, stdout_log)` (or `tail` via `ssh_cmd_run` on no-SFTP hosts),
+stop with `ssh_task_kill(host, pid)`. It reports liveness only, not the exit code -
 if you need the exit code, append `; echo "EXIT:$?"` to the command (POSIX
 shells) and read it from the log. **To wait for a task**, call
-`ssh_task_status(pid, wait_seconds=30)` until `running` is false, then read the
+`ssh_task_status(host, pid, wait_seconds=30)` until `running` is false, then read the
 log (`wait_seconds` needs server 1.7.1+; on an older server call it without, a
 few times). Don't wait through `ssh_cmd_run` - no `sleep 45; ps -p PID`, no
 `while kill -0 ...` loop: the status tool is the one that waits. One status
@@ -136,7 +152,7 @@ Pick by intent (detail and workflows: [references/files-and-transfers.md](refere
 | See lines around a match before editing | `ssh_file_get_context_around_line` |
 | Change / insert / delete specific lines | `ssh_file_replace_line`, `ssh_file_replace_line_multi`, `ssh_file_insert_lines_after_match`, `ssh_file_delete_line_by_content` |
 | Create or fully rewrite a file | `ssh_file_write` (`create_dirs=True`, `mode=0o644`, `use_sudo=True` as needed) |
-| Back up before editing | `ssh_file_copy(append_timestamp=True)` |
+| Back up before editing | `ssh_file_copy(host, append_timestamp=True)` |
 | Local machine <-> remote | `ssh_file_transfer` (one file), `ssh_dir_transfer` (a folder) |
 | Remote -> remote | `ssh_file_copy`, `ssh_dir_copy`, `ssh_file_move` |
 | Find files by name / by content | `ssh_dir_search_glob` / `ssh_dir_search_files_content` |
@@ -174,21 +190,25 @@ Full detail: [references/platforms.md](references/platforms.md).
 Transfers, archive extraction, big searches, and even `ssh_conn_connect` can
 return `status: "in_progress"` with a `handle_id` when they outlast the wait
 cap. Poll that handle with `ssh_cmd_check_status` - it reports `progress`
-(stage, bytes, percent) and the tool's full `result` when done. Only one such
-operation runs at a time; a second call gets `busy` naming the one in flight.
+(stage, bytes, percent) and the tool's full `result` when done. One such
+operation runs at a time **per host**; a second one on the same host gets
+`busy` naming the one in flight. Other hosts are not held up, so you can work
+on one while another is busy.
 
 ## When something goes wrong
 
 See [references/troubleshooting.md](references/troubleshooting.md) for error
--> cause -> fix. The usual suspects: `busy` (another call is still waiting -
-poll it), `not_found` handle (you reconnected; cmd handles don't survive),
+-> cause -> fix. The usual suspects: `busy` (another call on that host is still waiting - poll it), "Not connected
+to X" (call `ssh_conn_connect(host=X)`; nothing ran), `not_found` handle (its
+connection was closed, lost or reopened; cmd handles don't survive that),
 `sudo_required` (no elevation - run `ssh_conn_verify_sudo`), a "SFTP is not
 available" error (use shell commands), a connection that died while idle
-(`ssh_conn_is_connected`, then reconnect).
+(`ssh_conn_is_connected(host)`, then reconnect that host; the others are not
+affected).
 
 ## Reporting back to the user
 
-Say which host you acted on, what you changed (file + before/after line, or the
+Say which host you acted on (`ran_on`), what you changed (file + before/after line, or the
 command run), where backups are, and anything you did **not** verify. If a
 command was handed off and you stopped polling, say it may still be running and
 give the handle id or PID.

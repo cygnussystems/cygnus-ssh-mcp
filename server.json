@@ -8,12 +8,12 @@
     "source": "github"
   },
   "websiteUrl": "https://cygnussystems.github.io/cygnus-ssh-mcp/",
-  "version": "1.7.2",
+  "version": "2.0.0",
   "packages": [
     {
       "registryType": "pypi",
       "identifier": "cygnus-ssh-mcp",
-      "version": "1.7.2",
+      "version": "2.0.0",
       "transport": {
         "type": "stdio"
       },

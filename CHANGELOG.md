@@ -1,27 +1,69 @@
 # Changelog
 
-## 1.7.2 - 2026-12-21
+## 2.0.0 - unreleased
 
-Fixes and small additions from a five-week field report: one admin project, 440 calls.
+Several connections at once, and a host on every call. **This release breaks existing
+callers**: see "Upgrading from 1.x" below. It comes from a five-week field report (one
+admin project, 440 calls), where every third command meant closing one connection and
+opening another, and each switch was a chance to act on the wrong machine.
 
-### Fixed
+### Changed (breaking)
+
+- **Connections stay open side by side.** `ssh_conn_connect` opens a connection to a
+  host and leaves the others open, up to 8. It used to close the previous one.
+  Connecting to a host that is already connected returns its information again
+  (`already_connected: true`) and does not reconnect.
+- **Every tool that acts on a remote machine requires `host`**: the alias or
+  `user@host` key the host was connected with. There is no "current host" any more, so
+  a call can't land on whichever machine happens to be connected. The host must have
+  been connected with `ssh_conn_connect` first; nothing connects on its own. A call
+  without `host`, to an unknown host, or to one that isn't connected fails, says which
+  connections are open, and runs nothing.
+- **The parameter is called `host` everywhere**, also on `ssh_conn_connect`,
+  `ssh_host_update` and `ssh_host_remove` (was `host_name`, which is still understood).
+- **`ssh_conn_status` without a host lists the open connections** (host, key, alias,
+  user, address, OS type, since when, busy with what). With a host it returns that
+  connection's details, as before.
+- **`ssh_host_disconnect` takes a host**, and without one closes all connections. Its
+  result has `disconnected_from` (now a list) and `still_open`.
+- **`ssh_conn_is_connected` takes a host.**
+- **One operation at a time per host**, where it was one for the whole server: a long
+  transfer on one host no longer blocks a command on another. A second operation on the
+  same host still answers `busy`.
+- **Command handles are unique across connections**, so `ssh_cmd_check_status`,
+  `ssh_cmd_output` and `ssh_cmd_kill` need no host. `ssh_cmd_check_status` no longer
+  takes a PID in place of a handle: use `ssh_task_status(host, pid)`.
+- **`ssh_cmd_history` and `ssh_cmd_clear_history` cover all open connections**, or one
+  with `host`. History entries name their host.
+
+### New
+
+- **`ran_on` in every remote tool's result**: the host the call ran on.
+- **`use_as_host` and `open_connections` in the connect result.**
+- **Tool groups.** `--tools` or `MCP_SSH_TOOLS` offers a subset of the 46 tools, for
+  clients that load every tool description up front: `core` (always on, 20 tools:
+  connecting, host settings, commands, background tasks, file transfer), `history`,
+  `files`, `dirs`, `archives`. The default is `all`.
+- **A lost connection affects only its host.** The others stay open, and the error
+  names the host to reconnect.
+
+### Also fixed
 
 - **A connect that fails no longer blames another host.** With a connection open,
   `ssh_conn_connect` to an unreachable host answered "CONNECTION_LOST: the SSH
   connection to <the previous host> is gone - reconnect to <the previous host>". It now
-  reports the failed connect, names the host it was for, and says that the previous
-  connection was closed and nothing is open.
+  reports the failed connect and names the host it was for.
 - **A `keyfile` setting that is not a file is caught, and its value is never shown.** A
   value in the hosts file that was not a key path was handed to the SSH library and came
   back in the error text - a problem when a password had been typed into the wrong
-  field. The server now checks that `keyfile` is an existing file before connecting (an
-  open connection stays open), and `ssh_conn_add_host` and `ssh_host_update` refuse a
+  field. The server now checks that `keyfile` is an existing file before connecting, and
+  `ssh_conn_add_host` and `ssh_host_update` refuse a
   key file that does not exist.
 - **A call with wrong parameter names never repeats the values that were sent.** The
   validation error used to quote the arguments, which for `ssh_conn_add_host` could
   include a password.
 
-### New
+### Also new
 
 - **`line_endings` on `ssh_file_transfer`**: `"lf"` or `"crlf"` converts a text file on
   the way; the default `"keep"` transfers it unchanged. A file edited on Windows no
@@ -29,18 +71,38 @@ Fixes and small additions from a five-week field report: one admin project, 440 
 - **A warning when CRLF text goes to a Linux or macOS host unchanged**, from
   `ssh_file_transfer` and `ssh_dir_transfer` (which also counts the files).
 
-### Changed
+### Also changed
 
-- **Parameter names a model guesses are understood.** `host_alias` or `host` for
-  `host_name`, `username` for `user`, `hostname` for `host`, `key_path` for `keyfile`,
+- **Parameter names a model guesses are understood.** `host_name` or `host_alias` for
+  `host`, `username` for `user`, `hostname` for `host`, `key_path` for `keyfile`,
   `cmd` for `command`, `sudo` for `use_sudo`, `file_path` for `path` and the like are
   accepted when only one parameter of that tool can be meant. The tools' schemas are
   unchanged. A name that can't be resolved gets an error that lists the tool's real
   parameters; `timeout` on `ssh_cmd_run` gets an explanation of its three timeouts.
 
+### Upgrading from 1.x
+
+| 1.x | 2.0 | What to change |
+|---|---|---|
+| Tools act on the one open connection | Every remote tool needs `host` | Add `host="<alias>"` to each call |
+| `ssh_conn_connect` closes the previous connection | It keeps it | Call `ssh_host_disconnect(host=...)` when you want one closed |
+| `ssh_conn_connect(host_name=...)` | `ssh_conn_connect(host=...)` | Rename (the old name still works) |
+| `ssh_conn_status()` returns the connection's details | It lists the open connections | Pass `host` for the details |
+| `ssh_host_disconnect()` closes the connection | It closes all of them | Pass `host` to close one; `disconnected_from` is a list |
+| `ssh_conn_is_connected()` | `ssh_conn_is_connected(host=...)` | Add `host` |
+| `ssh_cmd_check_status(handle_id=<pid>)` worked for a task | `not_found` | `ssh_task_status(host, pid, wait_seconds=...)` |
+
+The Agent Skill shipped with 2.0 is written for 2.0; the 1.7.1 release has the skill for
+1.x servers.
+
 ### Testing
 
-- 28 new unit tests (216 in all), each checked to fail on 1.7.1 where it covers a fix.
+- 249 unit tests (61 new since 1.7.1): parameter names, line endings, connect failures,
+  several connections with fake hosts, tool groups.
+- A new integration test opens two real hosts at once.
+- The existing integration suites run unchanged in what they check: a test-only helper
+  supplies `host` for their calls, which is how they show that work on a single host
+  behaves as before.
 
 ## 1.7.1 - 2026-12-20
 
