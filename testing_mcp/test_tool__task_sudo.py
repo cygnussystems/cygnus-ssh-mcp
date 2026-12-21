@@ -44,10 +44,7 @@ async def test_ssh_task_operations_with_sudo(mcp_test_environment):
             pid = launch_json['pid']
             
             # Wait for the task to complete
-            await client.call_tool("ssh_cmd_check_status", {
-                "handle_id": pid,
-                "wait_seconds": 3.0
-            })
+            await client.call_tool("ssh_task_status", {"pid": pid, "wait_seconds": 3.0})
             
             # Check task status
             status_result = await client.call_tool("ssh_task_status", {

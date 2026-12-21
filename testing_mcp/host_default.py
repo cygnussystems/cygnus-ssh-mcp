@@ -29,7 +29,9 @@ async def _tools_requiring_host():
 
 async def _call_tool(self, name, arguments=None, *args, **kwargs):
     arguments = dict(arguments or {})
-    if 'host' not in arguments and name in await _tools_requiring_host():
+    # ssh_conn_status without a host lists the connections (2.0.0); these tests were
+    # written for its one-connection details
+    if 'host' not in arguments and (name in await _tools_requiring_host() or name == 'ssh_conn_status'):
         labels = server.conns.labels()
         host = labels[0] if len(labels) == 1 else fallback_host
         if host is not None:

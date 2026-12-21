@@ -316,7 +316,7 @@ async def test_ssh_host_disconnect():
             assert disconnect_json['status'] == 'success', "Expected success status for disconnect"
             assert disconnect_json['was_connected'], "Expected was_connected to be True"
             # Check that the disconnected_from contains the host (user may have domain prefix on Windows)
-            assert conn_host in disconnect_json['disconnected_from'], \
+            assert conn_host in " ".join(disconnect_json['disconnected_from']), \
                 f"Disconnect should report the correct host. Got: {disconnect_json['disconnected_from']}"
             logger.info(f"Disconnect result: {disconnect_json}")
 

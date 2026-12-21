@@ -352,6 +352,15 @@ def _connection_for_handle(handle_id):
     return None
 
 
+def _unknown_handle_message(handle_id):
+    """For a handle tool whose handle_id is in no open connection's history."""
+    return (f"No command with handle_id={handle_id} on any open connection. A command's "
+            f"handle lives in its connection's history: it is gone once that connection was "
+            f"closed or lost, or after a reconnect to that host (which starts a new history), "
+            f"or once ssh_cmd_clear_history removed it. ssh_cmd_history() lists the handles "
+            f"that exist. " + _open_connections_text())
+
+
 def _add_host_parameter(wrapper, func, required=True):
     """Give a wrapped tool its `host` parameter: first and required, or last and optional."""
     sig = getattr(wrapper, '__signature__', None) or inspect.signature(func)
@@ -2159,8 +2168,12 @@ async def ssh_cmd_kill(
         `handle_id` will report status `'killed'`.
     """
     if not conns.client:
-        raise SshError(_not_connected_message())
-        
+        if handle_id in _operations:
+            raise SshError(f"handle_id={handle_id} is an operation ({_operations[handle_id].tool}), not "
+                           f"a shell command - it can't be killed; poll it with "
+                           f"ssh_cmd_check_status(handle_id={handle_id}).")
+        raise SshError(_unknown_handle_message(handle_id))
+
     try:
         # Get the command handle from history
         history = conns.client.history()
@@ -2274,7 +2287,16 @@ async def ssh_cmd_check_status(
         return _operation_status_response(op, wait)
 
     if not conns.client:
-        raise SshError(_not_connected_message())
+        # Up to 1.7 an unknown handle was also tried as a PID on "the" connection. A PID
+        # means nothing without a host now: ssh_task_status(host, pid) is the tool for it.
+        return {
+            'handle_id': handle_id,
+            'waited_seconds': 0,
+            'status': 'not_found',
+            'error': (_unknown_handle_message(handle_id) + " If this is the PID of a background "
+                      "task, use ssh_task_status(host=..., pid=..., wait_seconds=...) instead."),
+            'timestamp': datetime.now(UTC).isoformat()
+        }
         
     try:
         # Log the wait operation
@@ -2439,12 +2461,12 @@ async def ssh_cmd_output(
         line counts and whether anything was dropped, use ssh_cmd_check_status
         (output_lines) or ssh_cmd_history.
     """
-    if not conns.client:
-        raise SshError(_not_connected_message())
-
     if handle_id in _operations:
         raise SshError(f"handle_id={handle_id} is an operation ({_operations[handle_id].tool}), not "
                        f"a shell command - get its result with ssh_cmd_check_status(handle_id={handle_id}).")
+
+    if not conns.client:
+        raise SshError(_unknown_handle_message(handle_id))
 
     try:
         if start_line is not None:

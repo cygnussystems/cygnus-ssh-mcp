@@ -206,8 +206,8 @@ async def test_fast_operation_returns_directly(mcp_test_environment):
         try:
             assert await make_connection(client), "Failed to establish SSH connection"
             before = set(server._operations)
-            stat = _json(await client.call_tool("ssh_conn_status", {}))
-            assert stat.get('connected') is True, stat
+            stat = _json(await client.call_tool("ssh_file_stat", {"path": TEST_WORKSPACE}))
+            assert stat.get('ran_on'), stat
             new_ops = [server._operations[i] for i in set(server._operations) - before]
             assert new_ops and all(op.returned_directly for op in new_ops), new_ops
             history = _json(await client.call_tool("ssh_cmd_history", {}))
