@@ -232,11 +232,10 @@ alias = "win-prod"
 **Optional:** `port` (default 22), `alias`, `description`, `sudo_password`,
 `key_passphrase`, `host_key_policy`, `host_key_fingerprint`
 
-`sudo_password` is optional if your account uses password auth - when omitted, the
-regular `password` is reused for `use_sudo` operations too. It's only required if
-your sudo password differs from your login password, or if you're using SSH key
-auth (`keyfile`) with no `password` field at all - in that case, either set
-`sudo_password` explicitly or configure passwordless sudo on the server.
+`sudo_password` is what `use_sudo` operations send to sudo. The login `password` is
+never used for sudo (it was up to 1.7.x), so set `sudo_password` on every host where
+you want sudo with a password, even when both are the same. Without it, `use_sudo`
+works only where the server has passwordless sudo configured.
 
 > [!TIP]
 > **Host file locations:** Default is `~/.mcp_ssh_hosts.toml`. Falls back to `./mcp_ssh_hosts.toml` if not found.
@@ -473,8 +472,9 @@ you configure. Read [SECURITY.md](SECURITY.md) for the full threat model; in sho
   [Host Key Verification](docs/30-host-configuration.md#host-key-verification).
 - **Secrets are plaintext in the hosts file** (`0600`). The host tools never return a
   stored secret, but passwords passed to `ssh_conn_add_host`/`ssh_host_update` go
-  through the model - prefer keys, and prefer editing the file yourself. Without a
-  `sudo_password`, the login password is reused for sudo.
+  through the model - prefer keys, and prefer editing the file yourself. The login
+  password is never used for sudo: a host gets sudo with a password only if you give it
+  a `sudo_password`.
 - **Local file access.** The transfer tools read and write local paths with your
   permissions; archive extraction refuses entries that escape the destination.
 

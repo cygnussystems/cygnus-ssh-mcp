@@ -5,8 +5,9 @@ server held one connection and every tool acted on it. Now several connections s
 open side by side and every call names its host. See
 [Working with Several Hosts](35-multiple-hosts.md) for the full description.
 
-Nothing changes in the hosts file, the command-line options or the MCP client
-configuration. What changes is how the tools are called.
+The command-line options and the MCP client configuration stay the same. The tools
+are called differently, and one thing changes in the hosts file: the login password is
+no longer used for sudo (see [The Hosts File](#the-hosts-file-sudo-needs-sudo_password)).
 
 ## Breaking Changes
 
@@ -26,6 +27,25 @@ configuration. What changes is how the tools are called.
 
 `ssh_conn_add_host(user=..., host=...)` is unchanged: there `host` is the hostname or
 address of the new entry.
+
+## The Hosts File: sudo Needs `sudo_password`
+
+Up to 1.7.x, a host with a `password` and no `sudo_password` had its login password
+sent to sudo. 2.0 never does that: sudo with a password needs the host's own
+`sudo_password`. Hosts with passwordless sudo, and hosts that already have a
+`sudo_password`, are unaffected.
+
+For every host where `use_sudo` should keep working with a password, add the line:
+
+```toml
+["admin@192.168.1.100"]
+password = "secret"
+sudo_password = "secret"      # new: the same value, if that is your sudo password
+```
+
+Until then `use_sudo=True` on that host returns `sudo_required`, runs nothing, and
+says that the entry needs a `sudo_password`. `ssh_conn_verify_sudo(host=...)` reports
+the same with `usable_now: false`.
 
 ## New in 2.0
 

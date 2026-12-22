@@ -41,7 +41,7 @@ Symptom -> likely cause -> what to do.
 
 | Symptom | Cause | Do |
 |---|---|---|
-| `sudo_required` | No usable elevation (no sudo, wrong sudo password, not in sudoers) | `ssh_conn_verify_sudo`; ask the user to set `sudo_password` via `ssh_host_update` |
+| `sudo_required` | No usable elevation (no sudo, no or wrong `sudo_password`, not in sudoers). The login password is never used for sudo | Read the message; `ssh_conn_verify_sudo`; ask the user to add `sudo_password` to the host's entry (or set it via `ssh_host_update`: it applies from the next command) |
 | Windows + `use_sudo=True` errors | Windows has no sudo | Reconnect with an Administrator account |
 | BusyBox / Alpine: no sudo | Not installed, or `doas` only | Connect as root if the user agrees, or skip privileged steps |
 

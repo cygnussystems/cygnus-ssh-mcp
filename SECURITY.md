@@ -50,9 +50,9 @@ Know what that means before you configure it:
   `use_sudo` keeps the password in a launcher script (mode `0700`, in `/tmp`, removed
   as soon as the task has started) and in that launcher's environment, both readable
   only by the login user and root.
-- **Sudo password fallback.** If a host has a `password` but no `sudo_password`, the
-  login password is also used for sudo. Set `sudo_password` explicitly, or use a key
-  and passwordless sudo scoped to what's needed. (A later release will make the fallback opt-in.)
+- **The login password is never used for sudo** (since 2.0.0; up to 1.7.x it was, when
+  a host had no `sudo_password`). A host gets sudo with a password only if its entry
+  has a `sudo_password`. Prefer a key and passwordless sudo scoped to what's needed.
 - **Host keys are verified** (since 1.7.0). By default the first connection to a host
   records its key in `~/.mcp_ssh_known_hosts` and later connections refuse a
   different key (`host_key_policy = "accept-new"`). Use `"strict"` to allow only hosts

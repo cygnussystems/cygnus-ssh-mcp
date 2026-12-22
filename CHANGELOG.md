@@ -35,6 +35,17 @@ opening another, and each switch was a chance to act on the wrong machine.
   takes a PID in place of a handle: use `ssh_task_status(host, pid)`.
 - **`ssh_cmd_history` and `ssh_cmd_clear_history` cover all open connections**, or one
   with `host`. History entries name their host.
+- **The login password is no longer used for sudo.** Up to 1.7.x a host with a
+  `password` and no `sudo_password` had its login password sent to sudo, so storing a
+  password to log in also granted root wherever that user may use sudo. Now sudo with a
+  password needs the host's own `sudo_password`; passwordless sudo works as before.
+  (1.7.0 announced an opt-in setting for the old behaviour; there is none - write the
+  password in both fields.) A host that relied on it answers `sudo_required`, runs
+  nothing, and says which line to add; `ssh_conn_verify_sudo` reports
+  `usable_now: false` with the same note. `ssh_conn_add_host` no longer copies
+  `password` into `sudo_password`. A `sudo_password` set with `ssh_host_update` applies
+  to an open connection from its next command. A rejected sudo password now says so,
+  instead of the text for a missing one.
 
 ### New
 
@@ -100,13 +111,14 @@ opening another, and each switch was a chance to act on the wrong machine.
 | `ssh_host_disconnect()` closes the connection | It closes all of them | Pass `host` to close one; `disconnected_from` is a list |
 | `ssh_conn_is_connected()` | `ssh_conn_is_connected(host=...)` | Add `host` |
 | `ssh_cmd_check_status(handle_id=<pid>)` worked for a task | `not_found` | `ssh_task_status(host, pid, wait_seconds=...)` |
+| A host's login `password` was used for sudo when it had no `sudo_password` | It never is | Add `sudo_password = "..."` to each host where `use_sudo` needs a password |
 
 The Agent Skill shipped with 2.0 is written for 2.0; the 1.7.1 release has the skill for
 1.x servers.
 
 ### Testing
 
-- 263 unit tests (75 new since 1.7.1): parameter names, line endings, connect failures,
+- 274 unit tests (86 new since 1.7.1): parameter names, line endings, connect failures,
   several connections with fake hosts, tool groups.
 - A new integration test opens two real hosts at once.
 - A black-box round by an LLM tester: 53 agent runs on two models, with and without

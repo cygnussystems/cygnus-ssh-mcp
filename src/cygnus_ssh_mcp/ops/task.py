@@ -7,6 +7,7 @@ from typing import Optional
 from datetime import datetime, timezone
 UTC = timezone.utc  # datetime.UTC is 3.11+; this package supports 3.10
 from cygnus_ssh_mcp.models import (
+    sudo_password_missing_message,
     CommandHandle, SshError, TaskNotFound, SudoRequired
 )
 from cygnus_ssh_mcp.ps_encode import powershell_encoded_command
@@ -166,7 +167,8 @@ class SshTaskOperations(ABC):
                 err_msg = f"Task launch failed with exit code {exit_status}. stdout: '{stdout_data}', stderr: '{stderr_output}'"
                 self.logger.error(err_msg)
                 if sudo and "password is required" in stderr_output:
-                    raise SudoRequired(cmd)
+                    raise SudoRequired(cmd, reason=sudo_password_missing_message(
+                        has_login_password=bool(getattr(self.ssh_client, 'password', None))))
                 # Markers from the POSIX launcher's pre-launch checks - nothing was started
                 for line in stderr_output.splitlines():
                     if line.startswith("LOG_NOT_WRITABLE:"):

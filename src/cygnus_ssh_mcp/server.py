@@ -33,7 +33,7 @@ from cygnus_ssh_mcp.tool_annotations import annotations_for, tools_for
 from cygnus_ssh_mcp.param_names import ParameterNameMiddleware
 from cygnus_ssh_mcp import line_endings as line_endings_mod
 from cygnus_ssh_mcp.connections import Connections, next_command_id
-from cygnus_ssh_mcp.models import SshError, CommandTimeout, CommandRuntimeTimeout, CommandFailed, SudoRequired, BusyError, CwdNotFound, OutputLimits, OperationProgress, set_current_progress, report_progress
+from cygnus_ssh_mcp.models import sudo_password_missing_message, SshError, CommandTimeout, CommandRuntimeTimeout, CommandFailed, SudoRequired, BusyError, CwdNotFound, OutputLimits, OperationProgress, set_current_progress, report_progress
 from cygnus_ssh_mcp.ps_encode import powershell_encoded_command
 from cygnus_ssh_mcp.ops.capability_gate import describe_capabilities
 import stat as stat_module
@@ -933,7 +933,9 @@ async def ssh_conn_connect(
                 keyfile=keyfile,
                 key_passphrase=host_config.get('key_passphrase'),
                 port=host_config['port'],
-                sudo_password=host_config.get('sudo_password') or host_config.get('password'),
+                # Only the host's own sudo_password: the login password is not used for
+                # sudo (it was up to 1.7.x)
+                sudo_password=host_config.get('sudo_password') or None,
                 host_key_policy=host_config.get('host_key_policy'),
                 host_key_fingerprint=host_config.get('host_key_fingerprint'),
                 command_id_source=next_command_id,
@@ -1019,7 +1021,7 @@ async def ssh_conn_add_host(
     host: Annotated[str, Field(description="Hostname or IP address")],
     password: Annotated[Optional[str], Field(description="Password for authentication", json_schema_extra={"secret": True})] = None,
     port: Annotated[int, Field(description="SSH port", ge=1, le=65535)] = 22,
-    sudo_password: Annotated[Optional[str], Field(description="Password for sudo operations (defaults to regular password if not provided)", json_schema_extra={"secret": True})] = None,
+    sudo_password: Annotated[Optional[str], Field(description="Password for sudo operations. The login password is NOT used for sudo: without this, use_sudo works only where sudo needs no password", json_schema_extra={"secret": True})] = None,
     alias: Annotated[Optional[str], Field(description="Short name for easy connection (e.g., 'prod', 'staging')")] = None,
     description: Annotated[Optional[str], Field(description="Description of what this host is for")] = None,
     keyfile: Annotated[Optional[str], Field(description="Path to SSH private key file (e.g., ~/.ssh/id_rsa)")] = None,
@@ -1041,8 +1043,9 @@ async def ssh_conn_add_host(
     - Password authentication: Provide `password`
     - Key-based authentication: Provide `keyfile` (and optionally `key_passphrase` if the key is encrypted)
 
-    If using key-only authentication and sudo operations are needed, you must explicitly provide
-    `sudo_password` unless the server has passwordless sudo configured.
+    If sudo operations are needed, provide `sudo_password` as well (even when it is the same
+    as `password`: the login password is never used for sudo), unless the server has
+    passwordless sudo configured.
 
     Warn the user that credentials will be visible to the LLM and that it would be better
     for the user to add the host directly in the host configuration file. That said,
@@ -1123,8 +1126,7 @@ async def ssh_conn_add_host(
                     'error': str(e)
                 }
 
-        # Use the regular password for sudo if sudo_password is not provided (and password exists)
-        sudo_pass = sudo_password if sudo_password is not None else password
+        sudo_pass = sudo_password or None   # never the login password
         host_manager.add_host(
             user=user,
             host=host,
@@ -1294,6 +1296,13 @@ async def ssh_host_update(
     except Exception as e:
         logger.error(f"Failed to update host configuration for {resolved_key}: {e}")
         raise
+
+    # An open connection to this host uses a changed sudo password from its next command
+    # on (everything else needs a reconnect)
+    if 'sudo_password' in updated_fields:
+        open_connection = conns.get(resolved_key)
+        if open_connection is not None:
+            open_connection.client.sudo_password = merged.get('sudo_password') or None
 
     return {
         'status': 'success',
@@ -1622,6 +1631,9 @@ async def ssh_conn_verify_sudo() -> dict:
           an already-elevated Windows session)
         - requires_password (bool): True if sudo works but needs a password (always
           False on Windows)
+        - usable_now (False) and note: only when sudo needs a password and this host has
+          no `sudo_password` configured - `use_sudo=True` will answer 'sudo_required'
+          until one is set. The login password is never used for sudo.
     """
     if not conns.client:
         raise SshError(_not_connected_message())
@@ -1693,6 +1705,12 @@ async def ssh_conn_verify_sudo() -> dict:
         # that it doesn't need sudo - all-false alone reads as "you can't do admin work".
         if not result["available"] and conns.client.capabilities.get('sudo') is False:
             result["note"] = conns.client.run_ops._no_sudo_message()
+        elif not passwordless and not conns.client.sudo_password:
+            # sudo would ask for a password and there is none to give: use_sudo will answer
+            # 'sudo_required' whatever the group check above found
+            result["usable_now"] = False
+            result["note"] = sudo_password_missing_message(
+                has_login_password=bool(getattr(conns.client, 'password', None)))
         return result
     except Exception as e:
         logger.error(f"Failed to verify sudo access: {e}")

@@ -293,3 +293,46 @@ async def test_ssh_use_sudo_parameter(mcp_test_environment):
             await disconnect_ssh(client)
 
     print_test_footer()
+
+
+@skip_on_windows
+@pytest.mark.asyncio
+async def test_sudo_without_a_sudo_password_says_what_to_add(mcp_test_environment):
+    """2.0.0: the login password is never used for sudo. A host that has only a login
+    password answers 'sudo_required', runs nothing and says to add sudo_password."""
+    from cygnus_ssh_mcp import server as _server
+    print_test_header("Testing use_sudo on a host without sudo_password")
+
+    async with Client(mcp) as client:
+        try:
+            assert await make_connection(client), "Failed to establish SSH connection"
+            access = json.loads(extract_result_text(await client.call_tool("ssh_conn_verify_sudo", {})))
+            if access.get('passwordless'):
+                pytest.skip("this host has passwordless sudo: no password is ever needed")
+
+            ssh = _server.conns.all()[0].client
+            configured = ssh.sudo_password
+            marker = f"{TEST_WORKSPACE}{PATH_SEP}must_not_exist_sudo_marker"
+            ssh.sudo_password = None        # what a 1.x entry with only `password` gives now
+            try:
+                result = json.loads(extract_result_text(await client.call_tool(
+                    "ssh_cmd_run", {"command": f"touch {marker}", "use_sudo": True})))
+                assert result['status'] == 'sudo_required', result
+                assert "sudo_password" in result['error'] and "2.0.0" in result['error'], result
+                assert ssh.password not in json.dumps(result)
+
+                access = json.loads(extract_result_text(await client.call_tool("ssh_conn_verify_sudo", {})))
+                assert access.get('usable_now') is False and "sudo_password" in access['note'], access
+            finally:
+                ssh.sudo_password = configured
+
+            # Nothing ran, and with the sudo password back the same call works
+            check = json.loads(extract_result_text(await client.call_tool(
+                "ssh_cmd_run", {"command": f"test -e {marker} && echo there || echo absent"})))
+            assert "absent" in check['output'], check
+            again = json.loads(extract_result_text(await client.call_tool(
+                "ssh_cmd_run", {"command": "id -u", "use_sudo": True})))
+            assert again['status'] == 'success' and again['output'].strip() == '0', again
+        finally:
+            await disconnect_ssh(client)
+            print_test_footer()

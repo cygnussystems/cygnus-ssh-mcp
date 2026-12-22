@@ -60,9 +60,27 @@ class CommandFailed(SshError):
         self.handle = None  # set by the run ops when the failing command has a handle
 
 
+def sudo_password_missing_message(has_login_password=False):
+    """Why use_sudo could not be used: sudo asks for a password and the host has no
+    sudo_password. With a login password and no sudo_password, the host's entry most likely
+    dates from 1.x, where the login password was used for sudo - say what to add."""
+    message = ("sudo asks for a password on this host, and the host has no sudo_password "
+               "configured. Nothing was run. ")
+    if has_login_password:
+        message += ("Since 2.0.0 the login password is no longer used for sudo (up to 1.7.x "
+                    "it was): if use_sudo worked on this host before, its entry needs a "
+                    "sudo_password line now, with the same value as password when that is "
+                    "the user's sudo password. ")
+    return message + ("Ask the user to add sudo_password to the host's entry in the hosts "
+                      "file (preferred: the password then stays out of this conversation), "
+                      "or set it with ssh_host_update(host=..., sudo_password=...); it "
+                      "applies from the next command. Passwordless sudo on the host works "
+                      "without it.")
+
+
 class SudoRequired(SshError):
     def __init__(self, cmd, reason=None):
-        super().__init__(reason or f"Password-less sudo required, or sudo password not provided for: {cmd}")
+        super().__init__(reason or sudo_password_missing_message())
         self.cmd = cmd
 
 

@@ -166,7 +166,7 @@ Add a host configuration. Fails if the host already exists. Requires either
 | `user` | str | Yes | - | SSH username |
 | `password` | str | No | None | SSH password (required unless `keyfile` is given) |
 | `port` | int | No | 22 | SSH port |
-| `sudo_password` | str | No | None | Sudo password (defaults to SSH password) |
+| `sudo_password` | str | No | None | Sudo password. The login password is never used for sudo |
 | `alias` | str | No | None | Short name for quick access |
 | `description` | str | No | None | Human-readable description |
 | `keyfile` | str | No | None | Path to SSH private key (required unless `password` is given) |

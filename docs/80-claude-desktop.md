@@ -272,7 +272,7 @@ Read the [security model](https://github.com/cygnussystems/cygnus-ssh-mcp/blob/m
 1. **Least privilege** - connect as a dedicated non-root user, with scoped sudo or none
 2. **Keep approval prompts on** - for commands and anything destructive; the tools carry annotations so the client can tell reading from changing
 3. **Secure host config file** - chmod 600 (the server sets this itself)
-4. **Prefer SSH keys** - and set `sudo_password` explicitly rather than relying on the login password
+4. **Prefer SSH keys** - and give `sudo_password` only to the hosts where sudo is needed (the login password is never used for sudo)
 5. **Limit server access** - Only configure necessary hosts
 6. **Leave host-key checking on** - the default, or `strict` for important hosts
 

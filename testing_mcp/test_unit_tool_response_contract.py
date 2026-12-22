@@ -151,12 +151,15 @@ async def test_verify_sudo_explains_a_host_without_sudo(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_verify_sudo_has_no_note_when_sudo_exists_but_is_refused(monkeypatch):
+async def test_verify_sudo_does_not_say_not_installed_when_sudo_asks_for_a_password(monkeypatch):
     def run(*a, **k):
         raise CommandFailed(1, "", "sudo: a password is required")
     fake = _FakeClient(run=run, capabilities={'sudo': True})
     data = await _call(monkeypatch, fake, "ssh_conn_verify_sudo", {})
-    assert data['available'] is False and 'note' not in data, data
+    assert data['available'] is False, data
+    # 2.0.0: the note is about the missing sudo_password instead
+    assert "not installed" not in data['note'] and "sudo_password" in data['note'], data
+    assert data['usable_now'] is False
 
 
 # --- has_sudo must not contradict the capability probe ------------------------------------

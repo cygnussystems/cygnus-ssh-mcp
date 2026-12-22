@@ -94,7 +94,7 @@ port = 22
 | `keyfile` | No* | - | Path to SSH private key file |
 | `key_passphrase` | No | - | Passphrase for encrypted SSH keys |
 | `port` | No | 22 | SSH port number. Optional since 1.7.0 - earlier versions skipped a host without it |
-| `sudo_password` | No | Same as `password` | Password for sudo operations. The fallback to `password` is deprecated and a later release will make it opt-in, so set this explicitly |
+| `sudo_password` | No | None | Password for sudo operations. The login `password` is never used for sudo (it was up to 1.7.x): without this field, `use_sudo` works only where sudo needs no password |
 | `alias` | No | - | Short name for quick connection |
 | `description` | No | - | Human-readable server description |
 | `host_key_policy` | No | `accept-new` | How the host's SSH key is verified - see [Host Key Verification](#host-key-verification) |
@@ -295,15 +295,29 @@ every subsequent host tool call until you switch again or the server restarts. I
 independent of the open SSH connections (`ssh_conn_connect`/`ssh_host_disconnect`),
 which are unaffected by switching config files.
 
-## Sudo Operations with Key Authentication
+## Sudo Operations
 
-When using key-based authentication without a password, sudo operations require special handling:
+`use_sudo=True` needs one of two things on a host, whether you log in with a password
+or a key:
 
-1. **Explicit sudo_password**: Provide `sudo_password` in the config
-2. **Passwordless sudo**: Configure the server for passwordless sudo (NOPASSWD in sudoers)
+1. **A `sudo_password`** in the host's entry
+2. **Passwordless sudo** on the server (NOPASSWD in sudoers)
 
-If neither is available, sudo operations will fail at runtime with a clear error message.
-`ssh_conn_verify_sudo(host=...)` tells you which of the two works on a connected host.
+The login `password` is never used for sudo. Up to 1.7.x it was, when a host had no
+`sudo_password`; since 2.0.0 a host gets sudo with a password only if its entry says
+so. If your sudo password is your login password, write it in both fields:
+
+```toml
+["admin@192.168.1.100"]
+password = "secret"
+sudo_password = "secret"
+```
+
+If neither is available, the tool returns `sudo_required` and runs nothing; the message
+says what to add. `ssh_conn_verify_sudo(host=...)` tells you which of the two works on
+a connected host, and reports `usable_now: false` when sudo needs a password and the
+host has none configured. A `sudo_password` set with `ssh_host_update` applies to an
+open connection from its next command.
 
 Passwordless sudo is always tried first. When a password is needed, it is sent to
 `sudo` over the SSH channel's input - it is never part of the command line, so it
