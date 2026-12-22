@@ -17,6 +17,15 @@ Or with [uv](https://docs.astral.sh/uv/):
 uv pip install cygnus-ssh-mcp
 ```
 
+!!! note "Intel Macs: `Failed to build bcrypt`"
+    On an Intel (x86_64) Mac, pip may try to compile the newest `bcrypt` from source,
+    which fails without a Rust toolchain. Tell pip to take the newest version that
+    comes prebuilt instead:
+
+    ```bash
+    pip install --prefer-binary cygnus-ssh-mcp
+    ```
+
 ## Run without Installing
 
 Use `uvx` to run directly without permanent installation:

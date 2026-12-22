@@ -151,6 +151,10 @@ storage, so commands from one won't see or affect what the other did.
 pip install cygnus-ssh-mcp
 ```
 
+> **Intel Mac and `Failed to build bcrypt`?** pip is trying to compile the newest
+> `bcrypt` from source, which needs a Rust toolchain. Use
+> `pip install --prefer-binary cygnus-ssh-mcp` to take the newest prebuilt version instead.
+
 Uninstalling or upgrading:
 
 ```bash
