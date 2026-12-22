@@ -25,6 +25,9 @@ def _tar(path, members):
                 tar.addfile(info, io.BytesIO(data))
             elif kind == "dir":
                 info.type = tarfile.DIRTYPE
+                # TarInfo's default mode 0o644 gives a folder nobody can enter, where the
+                # Python in use applies a folder's mode (3.11 on Debian does)
+                info.mode = 0o755
                 tar.addfile(info)
             elif kind == "symlink":
                 info.type = tarfile.SYMTYPE

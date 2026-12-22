@@ -314,6 +314,21 @@ async def run_on_runner(client, runner_name: str, targets: List[str],
         "remote_path": f"{workspace}{sep}testing_mcp"
     })
 
+    # 3b. The repo files some unit tests read (docs examples, the skill package and its
+    # check against server.py; the installed wheel is still what gets imported)
+    for folder in ('docs', 'skills', 'scripts', 'src'):
+        await client.call_tool("ssh_dir_transfer", {
+            "direction": "upload",
+            "local_path": os.path.join(project_root, folder),
+            "remote_path": f"{workspace}{sep}{folder}"
+        })
+    for name in ('README.md', 'ssh_hosts.example.toml', 'pyproject.toml'):
+        await client.call_tool("ssh_file_transfer", {
+            "direction": "upload",
+            "local_path": os.path.join(project_root, name),
+            "remote_path": f"{workspace}{sep}{name}"
+        })
+
     # 4. Create venv and install
     print(f"  Creating venv and installing...")
     if runner_name == 'windows':
@@ -327,11 +342,12 @@ async def run_on_runner(client, runner_name: str, targets: List[str],
     else:
         deps = ' '.join(shlex.quote(d) for d in TEST_DEPENDENCIES)  # see the Windows branch
         venv_cmd = f'''
+set -e
 cd "{workspace}"
 {runner['python']} -m venv venv
 source venv/bin/activate
-pip install dist/*.whl
-pip install {deps}
+pip install --prefer-binary dist/*.whl
+pip install --prefer-binary {deps}
 '''
 
     # Windows pip install may not produce regular output, so use a longer io_timeout
