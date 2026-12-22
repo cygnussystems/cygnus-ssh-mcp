@@ -72,6 +72,13 @@ class FakeHost:
         self.alive = False
 
 
+@pytest.fixture(autouse=True)
+def no_leftover_operations(monkeypatch):
+    """Operations that earlier tests in the same run handed off (a slow ssh_conn_connect on
+    a real host, say) would show up in the merged history here."""
+    monkeypatch.setattr(server, '_operations', type(server._operations)())
+
+
 @pytest.fixture
 def two_hosts(monkeypatch, tmp_path):
     """NUC and LENOVO open; nothing else configured."""
