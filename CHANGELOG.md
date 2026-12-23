@@ -69,6 +69,23 @@ opening another, and each switch was a chance to act on the wrong machine.
 
 ### Also fixed
 
+- **A failed download no longer empties the local file.** `ssh_file_transfer` with a
+  remote file that does not exist left an existing local file at 0 bytes, or an empty
+  new one. A download now goes to a temporary file beside the target and replaces it
+  only when complete; on failure nothing is left behind, including folders that
+  `create_dirs` had made. This was also the case in 1.x.
+- **A wrong `sudo_password` is reported as that everywhere.** `ssh_conn_verify_sudo`
+  answered as if the host had no sudo (`available: false`); it now says
+  `available: true`, `requires_password: true`, `usable_now: false` with a note.
+  `ssh_task_launch` showed sudo's raw "Sorry, try again."; it now gives the same
+  "sudo rejected the sudo_password" message as `ssh_cmd_run`.
+- **`has_sudo` in the connection info says whether the host has sudo.** It used to say
+  whether a sudo password was configured, so it was `false` on a host with passwordless
+  sudo. The new `sudo_password_configured` says the other thing.
+- **Sudo messages name the hosts file in use**, so nobody is sent to the default path
+  when the server runs with `--config`.
+- **A value that is not in a parameter's fixed list** (`line_endings="unix"`) gets a
+  sentence that lists the allowed values, not the raw validation error.
 - **A connect that fails no longer blames another host.** With a connection open,
   `ssh_conn_connect` to an unreachable host answered "CONNECTION_LOST: the SSH
   connection to <the previous host> is gone - reconnect to <the previous host>". It now
@@ -118,7 +135,7 @@ The Agent Skill shipped with 2.0 is written for 2.0; the 1.7.1 release has the s
 
 ### Testing
 
-- 274 unit tests (86 new since 1.7.1): parameter names, line endings, connect failures,
+- 284 unit tests (96 new since 1.7.1): parameter names, line endings, connect failures,
   several connections with fake hosts, tool groups.
 - A new integration test opens two real hosts at once.
 - A black-box round by an LLM tester: 53 agent runs on two models, with and without

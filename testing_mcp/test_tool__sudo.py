@@ -336,3 +336,49 @@ async def test_sudo_without_a_sudo_password_says_what_to_add(mcp_test_environmen
         finally:
             await disconnect_ssh(client)
             print_test_footer()
+
+
+@skip_on_windows
+@pytest.mark.asyncio
+async def test_a_wrong_sudo_password_is_reported_as_rejected(mcp_test_environment):
+    """A wrong sudo_password: the same 'rejected' words from every tool, and
+    ssh_conn_verify_sudo does not answer as if the host had no sudo (2.0.0 retest)."""
+    from cygnus_ssh_mcp import server as _server
+    print_test_header("Testing use_sudo with a wrong sudo_password")
+    wrong = "Wr0ng-sudo-pw-not-real"
+
+    async with Client(mcp) as client:
+        try:
+            assert await make_connection(client), "Failed to establish SSH connection"
+            access = json.loads(extract_result_text(await client.call_tool("ssh_conn_verify_sudo", {})))
+            if access.get('passwordless'):
+                pytest.skip("this host has passwordless sudo: no password is ever used")
+
+            ssh = _server.conns.all()[0].client
+            status = ssh.get_connection_status()
+            assert status['has_sudo'] is True and status['sudo_password_configured'] is True, status
+            configured = ssh.sudo_password
+            ssh.sudo_password = wrong
+            try:
+                result = json.loads(extract_result_text(await client.call_tool(
+                    "ssh_cmd_run", {"command": "id -u", "use_sudo": True})))
+                assert result['status'] == 'sudo_required' and "rejected" in result['error'], result
+
+                access = json.loads(extract_result_text(await client.call_tool("ssh_conn_verify_sudo", {})))
+                assert access['available'] is True and access['requires_password'] is True, access
+                assert access['usable_now'] is False and "rejected" in access['note'], access
+
+                with pytest.raises(Exception) as error:
+                    await client.call_tool("ssh_task_launch", {"command": "sleep 1", "use_sudo": True})
+                assert "rejected the sudo_password" in str(error.value), str(error.value)
+                assert "try again" not in str(error.value)
+                assert wrong not in json.dumps([result, access]) + str(error.value)
+            finally:
+                ssh.sudo_password = configured
+
+            again = json.loads(extract_result_text(await client.call_tool(
+                "ssh_cmd_run", {"command": "id -u", "use_sudo": True})))
+            assert again['status'] == 'success' and again['output'].strip() == '0', again
+        finally:
+            await disconnect_ssh(client)
+            print_test_footer()

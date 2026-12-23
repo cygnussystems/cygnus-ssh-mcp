@@ -358,7 +358,20 @@ class SshFileOperations(ABC):
         try:
             self.logger.info(f"Downloading {remote_path} to {local_path}")
             sftp = self.ssh_client.open_sftp()
-            sftp.get(remote_path, local_path, callback=sftp_progress_callback)
+            # Into a temporary file beside the target, renamed over it only when the whole
+            # download succeeded. sftp.get opens (and so empties) the local file before it
+            # opens the remote one: a missing remote file used to leave an existing local
+            # file at 0 bytes (found 2026-12-22).
+            partial_path = f"{local_path}.{os.getpid()}.{int(time.time() * 1000)}.part"
+            try:
+                sftp.get(remote_path, partial_path, callback=sftp_progress_callback)
+                os.replace(partial_path, local_path)
+            finally:
+                if os.path.exists(partial_path):
+                    try:
+                        os.remove(partial_path)
+                    except OSError:
+                        pass
             self.logger.info("Download complete.")
         except Exception as e:
             self.logger.error(f"SFTP get failed for {remote_path}: {e}", exc_info=True)

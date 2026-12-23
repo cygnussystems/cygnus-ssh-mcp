@@ -7,7 +7,7 @@ from typing import Optional
 from datetime import datetime, timezone
 UTC = timezone.utc  # datetime.UTC is 3.11+; this package supports 3.10
 from cygnus_ssh_mcp.models import (
-    sudo_password_missing_message,
+    sudo_password_missing_for, sudo_password_rejected_message,
     CommandHandle, SshError, TaskNotFound, SudoRequired
 )
 from cygnus_ssh_mcp.ps_encode import powershell_encoded_command
@@ -167,8 +167,7 @@ class SshTaskOperations(ABC):
                 err_msg = f"Task launch failed with exit code {exit_status}. stdout: '{stdout_data}', stderr: '{stderr_output}'"
                 self.logger.error(err_msg)
                 if sudo and "password is required" in stderr_output:
-                    raise SudoRequired(cmd, reason=sudo_password_missing_message(
-                        has_login_password=bool(getattr(self.ssh_client, 'password', None))))
+                    raise SudoRequired(cmd, reason=sudo_password_missing_for(self.ssh_client))
                 # Markers from the POSIX launcher's pre-launch checks - nothing was started
                 for line in stderr_output.splitlines():
                     if line.startswith("LOG_NOT_WRITABLE:"):
@@ -181,8 +180,13 @@ class SshTaskOperations(ABC):
                     if line.startswith("SUDO_FAILED:"):
                         if self.ssh_client.capabilities.get('sudo') is False:
                             raise SshError(f"Task NOT launched: {self.ssh_client.run_ops._no_sudo_message()}")
+                        detail = line.split(':', 1)[1].strip().rstrip('.')
+                        if 'try again' in detail.lower() or 'incorrect password' in detail.lower():
+                            # sudo's own words for a wrong password
+                            raise SudoRequired(cmd, reason="Task NOT launched: " + sudo_password_rejected_message(
+                                getattr(self.ssh_client, 'hosts_file', None)))
                         raise SshError(
-                            f"Task NOT launched: sudo failed: {line.split(':', 1)[1].strip() or 'unknown error'}. "
+                            f"Task NOT launched: sudo failed: {detail or 'unknown error'}. "
                             f"Check with ssh_conn_verify_sudo."
                         )
                 raise SshError(err_msg)

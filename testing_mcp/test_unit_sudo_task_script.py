@@ -92,7 +92,15 @@ def test_sudo_launch_without_sudo_binary_non_root():
     assert "not installed" in message and "without use_sudo" not in message
 
 
+def test_sudo_launch_with_a_wrong_password_says_the_password_was_rejected():
+    """Same words as ssh_cmd_run, not sudo's raw 'Sorry, try again.' (2.0.0 retest)."""
+    for detail in (" sudo: 3 incorrect password attempts", " Sorry, try again."):
+        message = _launch_error({'sudo': True}, detail=detail)
+        assert "NOT launched" in message and "rejected the sudo_password" in message
+        assert "not installed" not in message and "try again" not in message
+
+
 def test_sudo_launch_failure_on_a_host_with_sudo_keeps_the_sudo_error():
-    message = _launch_error({'sudo': True}, detail=" sudo: 3 incorrect password attempts")
-    assert "sudo failed" in message and "incorrect password" in message
+    message = _launch_error({'sudo': True}, detail=" sudo: a terminal is required.")
+    assert "sudo failed: sudo: a terminal is required. Check" in message
     assert "not installed" not in message

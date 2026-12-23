@@ -13,7 +13,7 @@ from typing_extensions import Self  # typing.Self is 3.11+
 from datetime import timezone
 UTC = timezone.utc  # datetime.UTC is 3.11+; this package supports 3.10
 from cygnus_ssh_mcp.models import (
-    sudo_password_missing_message,
+    sudo_password_missing_for, sudo_password_rejected_message,
     CommandHandle, CommandTimeout, CommandRuntimeTimeout,
     CommandFailed, SudoRequired, SshError, BusyError, CwdNotFound
 )
@@ -721,8 +721,7 @@ class SshRunOperations_Linux(SshRunOperations):
                     # command would receive the password on its own stdin.
                     return f"sudo -k -S -p '' {cmd_shell} -c {shlex.quote(cmd)}", True
                 else:
-                    raise SudoRequired(cmd, reason=sudo_password_missing_message(
-                        has_login_password=bool(getattr(self.ssh_client, 'password', None))))
+                    raise SudoRequired(cmd, reason=sudo_password_missing_for(self.ssh_client))
             elif sudo_n_exit_code == 127 or 'not found' in sudo_n_stderr.lower():
                 raise SudoRequired(cmd, reason=self._no_sudo_message())
             else:
@@ -749,10 +748,8 @@ class SshRunOperations_Linux(SshRunOperations):
         if sudo_pwd_attempted and handle.exit_code == 1:
             stderr_output = handle.get_full_stderr()
             if "incorrect password attempt" in stderr_output.lower():
-                raise SudoRequired(handle.cmd, reason=(
-                    "sudo rejected the sudo_password configured for this host (incorrect "
-                    "password). Ask the user to correct sudo_password in the host's entry, "
-                    "or set it with ssh_host_update(host=..., sudo_password=...)."))
+                raise SudoRequired(handle.cmd, reason=sudo_password_rejected_message(
+                    getattr(self.ssh_client, 'hosts_file', None)))
         return False
 
 

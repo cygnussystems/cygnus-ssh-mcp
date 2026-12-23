@@ -33,7 +33,7 @@ from cygnus_ssh_mcp.tool_annotations import annotations_for, tools_for
 from cygnus_ssh_mcp.param_names import ParameterNameMiddleware
 from cygnus_ssh_mcp import line_endings as line_endings_mod
 from cygnus_ssh_mcp.connections import Connections, next_command_id
-from cygnus_ssh_mcp.models import sudo_password_missing_message, SshError, CommandTimeout, CommandRuntimeTimeout, CommandFailed, SudoRequired, BusyError, CwdNotFound, OutputLimits, OperationProgress, set_current_progress, report_progress
+from cygnus_ssh_mcp.models import sudo_password_missing_for, sudo_password_rejected_message, SshError, CommandTimeout, CommandRuntimeTimeout, CommandFailed, SudoRequired, BusyError, CwdNotFound, OutputLimits, OperationProgress, set_current_progress, report_progress
 from cygnus_ssh_mcp.ps_encode import powershell_encoded_command
 from cygnus_ssh_mcp.ops.capability_gate import describe_capabilities
 import stat as stat_module
@@ -941,6 +941,7 @@ async def ssh_conn_connect(
                 command_id_source=next_command_id,
             )
             client.alias = host_config.get('alias')
+            client.hosts_file = str(host_manager.config_path)  # named in sudo messages
             # From here on this call works on the new connection, like any other tool call
             conns.enter(conns.add(resolved_key, client, host_config.get('alias')))
 
@@ -1632,8 +1633,9 @@ async def ssh_conn_verify_sudo() -> dict:
         - requires_password (bool): True if sudo works but needs a password (always
           False on Windows)
         - usable_now (False) and note: only when sudo needs a password and this host has
-          no `sudo_password` configured - `use_sudo=True` will answer 'sudo_required'
-          until one is set. The login password is never used for sudo.
+          no `sudo_password` configured, or sudo rejected the configured one -
+          `use_sudo=True` will answer 'sudo_required' until that is fixed. The login
+          password is never used for sudo.
     """
     if not conns.client:
         raise SshError(_not_connected_message())
@@ -1663,6 +1665,7 @@ async def ssh_conn_verify_sudo() -> dict:
 
         # Check if sudo with password works
         requires_password = False
+        password_rejected = False
         if not passwordless:
             # First check if we have a sudo password configured
             if conns.client.sudo_password:
@@ -1672,6 +1675,13 @@ async def ssh_conn_verify_sudo() -> dict:
                                                  origin='sudo_probe', parent_tool='ssh_conn_verify_sudo')
                     if result.exit_code == 0:
                         requires_password = True
+                except SudoRequired as e:
+                    # sudo is there and asks for a password; the configured one is wrong.
+                    # All-false here read as "this host has no sudo" (2.0.0 retest)
+                    logger.debug(f"Password sudo check refused: {e}")
+                    if 'rejected' in str(e):
+                        requires_password = True
+                        password_rejected = True
                 except Exception as e:
                     logger.debug(f"Password sudo check failed: {e}")
                     requires_password = False
@@ -1705,12 +1715,14 @@ async def ssh_conn_verify_sudo() -> dict:
         # that it doesn't need sudo - all-false alone reads as "you can't do admin work".
         if not result["available"] and conns.client.capabilities.get('sudo') is False:
             result["note"] = conns.client.run_ops._no_sudo_message()
+        elif password_rejected:
+            result["usable_now"] = False
+            result["note"] = sudo_password_rejected_message(getattr(conns.client, 'hosts_file', None))
         elif not passwordless and not conns.client.sudo_password:
             # sudo would ask for a password and there is none to give: use_sudo will answer
             # 'sudo_required' whatever the group check above found
             result["usable_now"] = False
-            result["note"] = sudo_password_missing_message(
-                has_login_password=bool(getattr(conns.client, 'password', None)))
+            result["note"] = sudo_password_missing_for(conns.client)
         return result
     except Exception as e:
         logger.error(f"Failed to verify sudo access: {e}")
@@ -3293,6 +3305,7 @@ async def ssh_file_transfer(
     label = conns.current.label if conns.current is not None else 'the host'
     remote_parent = _remote_dirname(remote_path)
     local_parent = os.path.dirname(os.path.abspath(os.path.expanduser(local_path)))
+    created_local_dirs = []  # deepest first
     # Say which side a missing file or folder is on: the raw SFTP errors don't, and
     # "SFTP get failed: No such file" for a missing LOCAL folder misled agents (2026-12)
     if direction == 'upload':
@@ -3311,6 +3324,11 @@ async def ssh_file_transfer(
                                  origin='tool_internal', parent_tool='ssh_file_transfer')
     elif not os.path.isdir(local_parent):
         if create_dirs:
+            # Remembered so a failed download can take them away again
+            folder = local_parent
+            while folder and not os.path.isdir(folder) and os.path.dirname(folder) != folder:
+                created_local_dirs.append(folder)
+                folder = os.path.dirname(folder)
             os.makedirs(local_parent, exist_ok=True)
         else:
             raise SshError(f"Nothing was downloaded: the local folder {local_parent} does not "
@@ -3391,6 +3409,13 @@ async def ssh_file_transfer(
         }
     except Exception as e:
         logger.error(f"File transfer failed: {e}")
+        # A failed download leaves nothing behind: the file itself is only put in place
+        # when complete (ops/file.py get), and folders made for it here go again
+        for folder in created_local_dirs:
+            try:
+                os.rmdir(folder)
+            except OSError:
+                break
         if 'No such file' in str(e) or getattr(e, 'errno', None) == errno.ENOENT:
             if direction == 'upload':
                 raise SshError(

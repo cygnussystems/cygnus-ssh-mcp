@@ -72,6 +72,31 @@ async def test_ssh_file_transfer(mcp_test_environment):
 
 
 @pytest.mark.asyncio
+async def test_failed_download_leaves_the_local_file_alone(mcp_test_environment, tmp_path):
+    """A download whose remote file is missing emptied an existing local file, left an
+    empty one where there was none, and left the folders create_dirs made (2.0.0 retest)."""
+    existing = tmp_path / "precious.txt"
+    existing.write_bytes(b"precious\n")
+    missing = f"{TEST_WORKSPACE}{PATH_SEP}no_such_dir_{os.getpid()}{PATH_SEP}x.txt"
+
+    async with Client(mcp) as client:
+        try:
+            assert await make_connection(client), "Failed to establish SSH connection"
+            for local_path, extra in ((existing, {}),
+                                      (tmp_path / "new.txt", {}),
+                                      (tmp_path / "a" / "b" / "new.txt", {"create_dirs": True})):
+                with pytest.raises(Exception) as error:
+                    await client.call_tool("ssh_file_transfer", {
+                        "direction": "download", "local_path": str(local_path),
+                        "remote_path": missing, **extra})
+                assert "does not exist on" in str(error.value)
+            assert existing.read_bytes() == b"precious\n"
+            assert os.listdir(tmp_path) == ["precious.txt"]
+        finally:
+            await disconnect_ssh(client)
+
+
+@pytest.mark.asyncio
 async def test_ssh_mkdir_rmdir(mcp_test_environment):
     """Test directory creation and removal operations."""
     print_test_header("Testing 'ssh_dir_mkdir' and 'ssh_dir_remove' tools")

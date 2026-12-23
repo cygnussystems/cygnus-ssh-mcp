@@ -316,7 +316,7 @@ sudo_password = "secret"
 If neither is available, the tool returns `sudo_required` and runs nothing; the message
 says what to add. `ssh_conn_verify_sudo(host=...)` tells you which of the two works on
 a connected host, and reports `usable_now: false` when sudo needs a password and the
-host has none configured. A `sudo_password` set with `ssh_host_update` applies to an
+host has none configured, or sudo rejected the configured one. A `sudo_password` set with `ssh_host_update` applies to an
 open connection from its next command.
 
 Passwordless sudo is always tried first. When a password is needed, it is sent to

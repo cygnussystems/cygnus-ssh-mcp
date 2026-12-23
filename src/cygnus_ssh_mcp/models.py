@@ -60,7 +60,25 @@ class CommandFailed(SshError):
         self.handle = None  # set by the run ops when the failing command has a handle
 
 
-def sudo_password_missing_message(has_login_password=False):
+def _hosts_file_phrase(hosts_file):
+    return f"the hosts file ({hosts_file})" if hosts_file else "the hosts file"
+
+
+def sudo_password_rejected_message(hosts_file=None):
+    return ("sudo rejected the sudo_password configured for this host (incorrect password). "
+            "Nothing was run. Ask the user to correct sudo_password in the host's entry in "
+            f"{_hosts_file_phrase(hosts_file)}, or set it with "
+            "ssh_host_update(host=..., sudo_password=...).")
+
+
+def sudo_password_missing_for(client):
+    """The 'no sudo_password' explanation for this connection (see below)."""
+    return sudo_password_missing_message(
+        has_login_password=bool(getattr(client, 'password', None)),
+        hosts_file=getattr(client, 'hosts_file', None))
+
+
+def sudo_password_missing_message(has_login_password=False, hosts_file=None):
     """Why use_sudo could not be used: sudo asks for a password and the host has no
     sudo_password. With a login password and no sudo_password, the host's entry most likely
     dates from 1.x, where the login password was used for sudo - say what to add."""
@@ -71,11 +89,11 @@ def sudo_password_missing_message(has_login_password=False):
                     "it was): if use_sudo worked on this host before, its entry needs a "
                     "sudo_password line now, with the same value as password when that is "
                     "the user's sudo password. ")
-    return message + ("Ask the user to add sudo_password to the host's entry in the hosts "
-                      "file (preferred: the password then stays out of this conversation), "
-                      "or set it with ssh_host_update(host=..., sudo_password=...); it "
-                      "applies from the next command. Passwordless sudo on the host works "
-                      "without it.")
+    return message + ("Ask the user to add sudo_password to the host's entry in "
+                      f"{_hosts_file_phrase(hosts_file)}; that is preferred, since the "
+                      "password then stays out of this conversation. Or set it with "
+                      "ssh_host_update(host=..., sudo_password=...); it applies from the "
+                      "next command. Passwordless sudo on the host works without it.")
 
 
 class SudoRequired(SshError):

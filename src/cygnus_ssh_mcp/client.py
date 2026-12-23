@@ -75,7 +75,8 @@ class SshClient:
             'os_version': None,
             'user': None,
             'cwd': None,
-            'has_sudo': sudo_password is not None,  # Assume sudo if password provided
+            # Until the capability probe has run: "a sudo password is configured"
+            'has_sudo': sudo_password is not None,
             'last_updated': None
         }
         self._status_lock = threading.Lock()  # For thread safety
@@ -133,6 +134,10 @@ class SshClient:
         # already fully supported and tested.
         if self.os_type in ('linux', 'flex'):
             self._probe_capabilities()
+        elif self.os_type in ('macos', 'windows'):
+            # No probe on these: macOS always has sudo, Windows never does
+            with self._status_lock:
+                self._connection_status['has_sudo'] = self.os_type == 'macos'
 
         self._create_operations()
 
@@ -439,12 +444,14 @@ rm -rf "$PROBE_DIR" 2>/dev/null
         # tool that reads/writes/stats over SFTP then failed with "EOF during negotiation",
         # and ssh_file_stat even reported existing files as missing (2026-09-28).
         self.capabilities['sftp'] = self._probe_sftp()
-        # `has_sudo` starts as "a sudo password is configured" (which the login password
-        # counts as). If the probe found no sudo binary at all, say so - a root login on a
-        # router otherwise reported has_sudo=True next to capabilities.sudo=False.
-        if self.capabilities.get('sudo') is False:
+        # `has_sudo` says whether the host has sudo at all, from the probe. It used to mean
+        # "a sudo password is configured": True on a router with no sudo binary, and (2.0.0
+        # retest) False on a host with passwordless sudo. Whether a password is configured
+        # is `sudo_password_configured` in get_connection_status(). A probe that could not
+        # tell leaves the starting value.
+        if self.capabilities.get('sudo') is not None:
             with self._status_lock:
-                self._connection_status['has_sudo'] = False
+                self._connection_status['has_sudo'] = bool(self.capabilities.get('sudo'))
 
     SFTP_UNAVAILABLE_MESSAGE = (
         "SFTP is not available on this host (its SSH server has no SFTP subsystem - common on "
@@ -739,6 +746,7 @@ rm -rf "$PROBE_DIR" 2>/dev/null
         with self._status_lock:
             return {
                 **self._connection_status,
+                'sudo_password_configured': bool(self.sudo_password),
                 'timestamp': datetime.now(UTC).isoformat(),
                 'host': self.host,
                 'alias': self.alias

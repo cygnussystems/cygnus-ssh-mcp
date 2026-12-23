@@ -71,9 +71,11 @@ _EXPLAINED = {
 _NO_HINT = {'ssh_conn_add_host', 'ssh_conn_connect', 'ssh_host_update', 'ssh_host_remove'}
 
 
-def _with_listed_values(arguments, properties):
+def _with_listed_values(arguments, properties, tool_name=''):
     """A value from a fixed list is matched ignoring case and spaces ('LF' for 'lf').
-    Returns `arguments` itself when nothing changed."""
+    Returns `arguments` itself when nothing changed. A text value that is not in the list
+    is refused in a sentence (without repeating the value), not by the raw validation
+    error."""
     changed = None
     for name, value in arguments.items():
         choices = (properties.get(name) or {}).get('enum')
@@ -82,6 +84,10 @@ def _with_listed_values(arguments, properties):
             if len(same) == 1:
                 changed = changed if changed is not None else dict(arguments)
                 changed[name] = same[0]
+            elif all(isinstance(c, str) for c in choices):
+                listing = ", ".join(repr(c) for c in choices)
+                raise ToolError(f"{tool_name + ': ' if tool_name else ''}'{name}' must be one of "
+                                f"{listing}. Nothing was run.")
     return changed if changed is not None else arguments
 
 
@@ -91,7 +97,7 @@ def resolve_arguments(tool_name, arguments, properties, required, missing_hints=
     known = set(properties)
     unknown = [name for name in arguments if name not in known]
     if not unknown and all(name in arguments for name in required):
-        return _with_listed_values(arguments, properties), []
+        return _with_listed_values(arguments, properties, tool_name), []
 
     resolved = {k: v for k, v in arguments.items() if k in known}
     renames, problems = [], []
@@ -116,7 +122,7 @@ def resolve_arguments(tool_name, arguments, properties, required, missing_hints=
         hint = f" Did you mean {' or '.join(repr(c) for c in close)}?" if close else ""
         problems.append(f"{tool_name} has no parameter '{name}'.{hint}")
 
-    resolved = _with_listed_values(resolved, properties)
+    resolved = _with_listed_values(resolved, properties, tool_name)
 
     missing = [name for name in required if name not in resolved]
     if missing:
