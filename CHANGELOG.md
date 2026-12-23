@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.0.0 - unreleased
+## 2.0.0 - 2026-12-23
 
 Several connections at once, and a host on every call. **This release breaks existing
 callers**: see "Upgrading from 1.x" below. It comes from a five-week field report (one
