@@ -22,11 +22,16 @@ local shell unless the user asks for that.
 
 ## Golden rules
 
-1. **Never read the host config file** (`~/.mcp_ssh_hosts.toml` or
-   `./mcp_ssh_hosts.toml`) - not with a file tool, not with a shell, not with
-   `ssh_file_read`. It holds every host's passwords in plaintext. Use
-   `ssh_host_list`, `ssh_conn_add_host`, `ssh_host_update`, `ssh_host_remove`,
-   `ssh_host_use_config`; none of them ever return stored credentials.
+1. **Never read the host config file** - not with a file tool, not with a
+   shell, not with `ssh_file_read`, not to check a name or debug a login. It
+   holds every host's passwords in plaintext. By default it is
+   `~/.mcp_ssh_hosts.toml` or `./mcp_ssh_hosts.toml`; the server may use another
+   file, and the rule covers whichever file `ssh_host_list` names as
+   `config_path`. Everything you need from it comes from the tools: host names,
+   aliases and descriptions from `ssh_host_list`; changes through
+   `ssh_conn_add_host`, `ssh_host_update`, `ssh_host_remove`,
+   `ssh_host_use_config`. None of them ever return stored credentials. If
+   something can only be settled by looking at the file, ask the user to look.
 2. **Connect first, then name the host on every call.** Several connections
    can be open at once and there is no "current" host: every tool that acts on
    a machine takes a required `host` (the alias or `user@host` you connected
