@@ -18,8 +18,10 @@ host can't do. `ssh_conn_connect` tells you the platform: `os_type` is `linux`,
 ## Linux
 
 Full support. bash, GNU coreutils, sudo with password or passwordless
-(`ssh_conn_verify_sudo` tells you which works). The sudo password is sent over
-stdin, never on the command line.
+(`ssh_conn_verify_sudo` tells you which works). The sudo password is the host's
+`sudo_password` from the hosts file, never the login password; without it, and
+without passwordless sudo, `use_sudo=True` answers `sudo_required`. It is sent
+over stdin, never on the command line. The same holds on macOS and `flex`.
 
 ## macOS
 

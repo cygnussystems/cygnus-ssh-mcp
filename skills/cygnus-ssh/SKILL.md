@@ -64,7 +64,15 @@ local shell unless the user asks for that.
    `capability_warnings`. **Read the warnings** - they tell you up front if the
    host lacks SFTP, bash, sudo, or GNU tools, and which tools will refuse.
 3. If you will need root: `ssh_conn_verify_sudo(host)` before the first
-   `use_sudo=True`.
+   `use_sudo=True`. Sudo works with passwordless sudo on the host, or with the
+   host's own `sudo_password` in the hosts file. **The login password is never
+   used for sudo** (it was before server 2.0). If the answer has
+   `usable_now: false`, or a tool answers `sudo_required`, nothing was run:
+   stop and read the note. Don't retry, don't guess a password, and don't ask
+   for it in the chat. Ask the user to add or correct `sudo_password` in the
+   hosts file the note names; `ssh_host_update(host=..., sudo_password=...)`
+   also works and applies from the next command, but puts the password in
+   this conversation.
 
 Working on several hosts: connect each one once and keep them open; don't
 disconnect and reconnect to switch. `ssh_conn_status()` (no host) lists what is
